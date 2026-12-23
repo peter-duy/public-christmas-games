@@ -75,28 +75,25 @@ At the end the higher score wins, a level score goes to one sudden-death word, a
 
 With a very small lineup, three things are worth knowing: the opening bracket pays 8 points with two players and 9 with three (there are no losing semifinalists to take the last points), a team of one is never offered a sale, and in Wrap a Teammate a team of one wraps itself.
 
-## The narrator, and why he never says your name
+## The narrator: Joe, or silence
 
-The show is narrated by recorded lines ("Grandfather Joe"), with captions for every line. **Players' names are shown on screen and are never spoken**, by any voice:
+The show is narrated by recorded lines ("Grandfather Joe"), with captions for every line. **He is the only voice this app has. It is Joe or silence:**
 
-- there is no recording of any name in this app;
-- the device's own text-to-speech voice is never given a name to read.
+- a line that has a recording plays the recording;
+- a line that has no recording is shown as its caption, held long enough to read, and nothing is heard. The show moves on by itself exactly as it does for a spoken line, and Freeze, Replay, Skip and the timers behave the same;
+- there is **no text-to-speech** anywhere in the app. The device's own voice is never used: not for a line without a recording, not for a name, not when a recording fails to load, and not through any setting. There is no voice picker and no narrator choice, because there is nothing to choose.
 
-Where a line shows a name, the narrator says the name-free version of the same moment. The card says *"Ada… Team Santa!"* and the voice says *"Team Santa!"*. The caption says *"Bo takes the throw!"* and the voice calls the team. Where no recorded words fit, the line is its caption and a sound effect.
+Music and sound effects are separate from the narrator and have their own switches (host menu, **Sound**, **Mix**).
 
-Host menu, **Sound**, **Narrator** has three settings:
+**Players' names are shown on screen and are never spoken.** There is no recording of any name in this app. Where a line shows a name, the narrator says a name-free recording of the same moment when one exists: the card says *"Ada… Team Santa!"* and the voice says *"Team Santa!"*; the caption says *"Bo takes the throw!"* and the voice calls the team. Where no recorded words fit, the line is its caption alone.
 
-| Setting | What you hear |
-|---|---|
-| **Recorded narrator** (default) | The recordings. A line that shows a name plays a recorded team call where there is one, otherwise caption and sound effect. A few lines that were never recorded (some score read-outs) are read by the device's voice; none of them has a name in it. |
-| **Recorded + device voice** | As above, and the device's voice reads the name-free wording of each line that shows a name. |
-| **Device voice only** | The device's voice reads everything, using the name-free wording wherever a line shows a name. |
+What is silent in practice: lines that show a name and have no recorded team call (for example *"Identity confirmed. Welcome, Ada!"*), the two team lists at the end of the draft, the line that asks for at least two contestants, and a score read-out for a split that was never recorded (a sold game, or the opening bracket with two or three players). Every one of the 202 fixed lines of the script has its recording.
 
 ## Running the show
 
 - The big button at the bottom is always the next step. **Freeze** pauses everything, **Replay** says the last line again, **Skip** jumps past narration, **Undo** takes back the last ruling.
 - Keyboard: **Enter** or **Space** next step, **U** undo, **R** replay, **S** skip, **M** mute, **H** host menu, **Esc** freeze.
-- Host menu: **Sound** (voice, narrator, music, effects), **Players**, **Pairs**, **Score** (corrections and the ledger), **Show** (reduce motion, self-test, offline copy, end the game early, start over).
+- Host menu: **Sound** (the narrator on or off, a sound check, music, effects), **Players**, **Pairs**, **Score** (corrections and the ledger), **Show** (reduce motion, self-test, offline copy, end the game early, start over).
 - The page keeps working without a connection once it has loaded fully one time; the host menu shows the progress of the offline copy.
 - The camera is used for one thing only, and only if you tap **Start scanner** on the ready screen: reading the on-screen code when the phone is mirrored to a TV. Nothing is recorded, and **Start** does the same job without it.
 
@@ -130,7 +127,7 @@ Checks (Node 20 or later, nothing to install):
 node docs/build-cues.mjs --check    # the script in src/announcer.ts is docs/elevenlabs-lines.txt
 node docs/verify-m1.mjs             # state, draft, ledger, narration rules, audio engine
 node docs/verify-m2.mjs             # all eight games, whole nights, 2 to 12 players
-node docs/verify-public.mjs         # the public build's audit: nobody in it, no voice says a name, nothing leaves the device
+node docs/verify-public.mjs         # the public build's audit: nobody in it, Joe or silence (fails on any text-to-speech), no voice says a name, nothing leaves the device
 ```
 
 `tools/browser-check.mjs` drives the real page in a browser (adding players with photos, refresh, reset, twelve players, whole nights). It is optional and needs Playwright. [VERIFICATION.md](VERIFICATION.md) has the results and the manual test steps; [DELETIONS.md](DELETIONS.md) says exactly which media this repository carries and which it must never carry.

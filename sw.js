@@ -31,7 +31,11 @@
    that start with pcg-, so this worker can never remove another app's files.
    ========================================================================== */
 
-const SHELL_CACHE = 'pcg-shell-1';
+/* The shell cache number goes up whenever the app's own code changes in a way a returning player must get:
+   the old shell is deleted when this worker takes over. pcg-shell-2: the device voice is gone (the recorded
+   narrator or silence). The asset cache keeps its number: the pictures, music and recordings did not change,
+   so nobody downloads them again. */
+const SHELL_CACHE = 'pcg-shell-2';
 const ASSET_CACHE = 'pcg-assets-1';
 const SHELL = ['./', 'index.html', 'css/styles.css', 'src/main.js', 'src/state.js', 'src/games.js', 'src/announcer.js'];
 

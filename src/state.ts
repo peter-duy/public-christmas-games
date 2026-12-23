@@ -2534,9 +2534,7 @@ export function createStore(opts: { initial: AppState; storage: StorageLike | nu
    -------------------------------------------------------------------------- */
 
 export interface Settings {
-  voiceURI: string | null;
-  rate: number;
-  pitch: number;
+  /** The recorded narrator, on or off. It is the only voice there is: off, or a line with no recording, means a caption in silence. */
   voiceOn: boolean;
   sfxOn: boolean;
   musicOn: boolean;
@@ -2544,45 +2542,27 @@ export interface Settings {
   /** null follows the phone's Reduce Motion setting. */
   reduceMotion: boolean | null;
   dimStage: boolean;
-  /**
-   * Who narrates. No choice here can make any voice say a player's name: names are only ever shown.
-   *   'AUTO'    the recorded narrator. A line with no recording is said by the device voice, except a line that
-   *             shows a player's name: that one plays a recorded team call if there is one, otherwise it is a
-   *             caption with its sound effect.
-   *   'FILL'    as AUTO, and a line that shows a player's name is read by the device voice in a wording with no name in it.
-   *   'DEVICE'  the device voice says every line, again in the wording with no name in it.
-   */
-  voiceSource: 'AUTO' | 'FILL' | 'DEVICE';
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  voiceURI: null,
-  rate: 0.97,
-  pitch: 1,
   voiceOn: true,
   sfxOn: true,
   musicOn: true,
   muted: false,
   reduceMotion: null,
   dimStage: false,
-  voiceSource: 'AUTO',
 };
 
-const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
-
+/** Only the settings this build has are kept. A save from an earlier build that chose a device voice loads without that choice. */
 export function clampSettings(x: Partial<Settings>): Settings {
   const s = { ...DEFAULT_SETTINGS, ...x };
   return {
-    voiceURI: typeof s.voiceURI === 'string' ? s.voiceURI : null,
-    rate: clamp(Number(s.rate) || DEFAULT_SETTINGS.rate, 0.85, 1.1),
-    pitch: clamp(Number(s.pitch) || DEFAULT_SETTINGS.pitch, 0.9, 1.05),
     voiceOn: s.voiceOn !== false,
     sfxOn: s.sfxOn !== false,
     musicOn: s.musicOn !== false,
     muted: s.muted === true,
     reduceMotion: s.reduceMotion === true ? true : s.reduceMotion === false ? false : null,
     dimStage: s.dimStage === true,
-    voiceSource: s.voiceSource === 'DEVICE' ? 'DEVICE' : s.voiceSource === 'FILL' ? 'FILL' : 'AUTO',
   };
 }
 
@@ -2936,10 +2916,10 @@ export function selfTest(): SelfTestRow[] {
     const r = run(s, { type: 'TEAMS_LOCK' });
     return !r.ok && r.state === s ? true : 'illegal transition was accepted';
   });
-  check('Settings: the narrator choice survives a save, and a damaged setting falls back to the recorded narrator', () => {
-    if (clampSettings({}).voiceSource !== 'AUTO') return 'the default is not the recorded narrator';
-    if (clampSettings({ voiceSource: 'FILL' }).voiceSource !== 'FILL' || clampSettings({ voiceSource: 'DEVICE' }).voiceSource !== 'DEVICE') return 'a choice does not survive a save';
-    if (clampSettings({ voiceSource: 'nonsense' as Settings['voiceSource'] }).voiceSource !== 'AUTO') return 'a damaged setting did not fall back';
+  check('Settings: the recorded narrator is the only voice; a saved choice of a device voice is dropped on load', () => {
+    const old = clampSettings({ voiceSource: 'DEVICE', voiceURI: 'x', rate: 1.1, pitch: 1, voiceOn: false, muted: true } as Partial<Settings>);
+    for (const gone of ['voiceSource', 'voiceURI', 'rate', 'pitch']) if (gone in old || gone in DEFAULT_SETTINGS) return `the ${gone} setting is still here`;
+    if (old.voiceOn !== false || old.muted !== true || clampSettings({}).voiceOn !== true) return 'the switches the build still has did not survive a save';
     return 'pronunciations' in clampSettings({}) || 'renderStyle' in clampSettings({}) ? 'a setting from the cast build is still here' : true;
   });
   check('Games: all eight deal from a seed, the same seed deals the same game, and a save from another schema is set aside, never guessed at', () => {

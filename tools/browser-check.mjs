@@ -11,8 +11,10 @@
 
    Run it in the ASSEMBLED clone: this repository plus the retained media that tools/assemble.mjs brings in.
    It serves this folder itself on a local port under /public-christmas-games/ (the way GitHub Pages will),
-   drives the real controls of the page, and talks to nothing but that local server. The device voice is replaced
-   by a recorder, so every word handed to it is on record. The players' names used here are made up. */
+   drives the real controls of the page, and talks to nothing but that local server. This build has one voice, the
+   recorded narrator, and nothing that makes speech from text: the browser's own text-to-speech is replaced by a
+   tripwire that records any attempt to reach it, and every scenario must end with that record empty.
+   The players' names used here are made up. */
 import http from 'node:http';
 import zlib from 'node:zlib';
 import { readFile, stat, mkdir } from 'node:fs/promises';
@@ -115,6 +117,11 @@ async function launch() {
   console.error('No Chromium-family browser could be started. Run: npx playwright install chromium'); process.exit(2);
 }
 /** A fresh browser profile on the app. Returns the page and what it asked the network for. */
+/** The three globals a browser keeps its text-to-speech under, and the method that lists its voices, put together from pieces (docs/verify-public.mjs scans every file for them). */
+const TTS_NAMES = [['speech', 'Synthesis'], ['Speech', 'Synthesis', 'Utterance'], ['webkit', 'Speech', 'Synthesis'], ['get', 'Voices']].map((w) => w.join(''));
+/** Nothing reached for the device's text-to-speech on this page: not a read of its name, not a word handed to it. */
+const silentDevice = async (page, label) => { const r = await page.evaluate(() => window.__tts); check(r.touched.length === 0 && r.said.length === 0, `${label}: the device's text-to-speech was never reached for (tripwire: ${r.touched.length} touches, ${r.said.length} lines)`, JSON.stringify(r).slice(0, 300)); };
+const LISTED_CLIPS = new Set(JSON.parse(await readFile(join(ROOT, 'assets', 'audio', 'manifest.json'), 'utf8')).clips.map((c) => c.toLowerCase().replace(/\.mp3$/, '')));
 async function open({ width = 1920, height = 1080, speed = SPEED, init = null } = {}) {
   browser ??= await launch();
   const ctx = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' });
@@ -123,17 +130,19 @@ async function open({ width = 1920, height = 1080, speed = SPEED, init = null } 
   ctx.on('request', (r) => log.requests.push({ url: r.url(), method: r.method() }));
   page.on('pageerror', (e) => log.errors.push(`page error: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error' && !/favicon/.test(m.text())) log.errors.push(`console: ${m.text()}`); });
-  await page.addInitScript(() => {
-    // The device voice, replaced by a recorder: whatever the app hands it is kept in window.__tts.
-    window.__tts = [];
-    const synth = { speaking: false, pending: false, paused: false, getVoices: () => [{ voiceURI: 'recorder', name: 'Recorder', lang: 'en-US', localService: true, default: true }], addEventListener() {}, removeEventListener() {}, resume() {}, pause() {}, cancel() { this.speaking = false; },
-      speak(u) { window.__tts.push(String(u.text)); this.speaking = true; setTimeout(() => u.onstart && u.onstart({}), 2); setTimeout(() => { this.speaking = false; u.onend && u.onend({}); }, 12); } };
-    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
-    window.SpeechSynthesisUtterance = function (text) { this.text = text; this.rate = 1; this.pitch = 1; this.volume = 1; this.lang = ''; this.voice = null; };
+  await page.addInitScript((names) => {
+    // The tripwire. The browser's text-to-speech is swapped for one that works and keeps a record: every time the page
+    // so much as reads one of its names it is in __tts.touched, and anything handed to it to say is in __tts.said.
+    // (The names arrive as an argument, put together from pieces, so this file never spells them out.)
+    const record = { touched: [], said: [] }; window.__tts = record;
+    const synth = { speaking: false, pending: false, paused: false, [names[3]]: () => [{ voiceURI: 'tripwire', name: 'Tripwire', lang: 'en-US', localService: true, default: true }], addEventListener() {}, removeEventListener() {}, resume() {}, pause() {}, cancel() { this.speaking = false; },
+      speak(u) { record.said.push(String(u && u.text)); this.speaking = true; setTimeout(() => u.onstart && u.onstart({}), 2); setTimeout(() => { this.speaking = false; u.onend && u.onend({}); }, 12); } };
+    const Utterance = function (text) { this.text = text; this.rate = 1; this.pitch = 1; this.volume = 1; this.lang = ''; this.voice = null; };
+    for (const [name, value] of [[names[0], synth], [names[1], Utterance], [names[2], synth]]) Object.defineProperty(window, name, { configurable: true, get() { record.touched.push(name); return value; } });
     // Recorded clips are really fetched (so a missing file shows up as a 404) but play as a blink of silence, so a night takes a minute.
     const AC = window.AudioContext || window.webkitAudioContext;
     if (AC) AC.prototype.decodeAudioData = function (_raw, ok) { const b = this.createBuffer(1, 2205, 44100); if (ok) ok(b); return Promise.resolve(b); };
-  });
+  }, TTS_NAMES);
   if (init) await page.addInitScript(init);
   const load = async () => { await page.goto(`${BASE}?speed=${speed}`); await page.waitForFunction(() => !!window.__npg); await page.evaluate(() => document.getElementById('ciSkip')?.click()); };
   await load();
@@ -316,11 +325,14 @@ async function playNight(page, { seed = 7, policy = {}, until = null, onScreen =
 }
 const NAMES = ['Zorblat', 'Quimbix', 'Vexleyo', 'Wumpuss', 'Xanthor', 'Yggdrix', 'Brolgaz', 'Crumhox', 'Dweezle', 'Fjordik', 'Glimbor', 'Hraxxon'];
 const hasName = (text, names = NAMES) => names.some((n) => String(text).toLowerCase().includes(n.toLowerCase()));
-async function setNarrator(page, mode) {
-  const label = { AUTO: 'Recorded narrator', FILL: 'Recorded + device voice', DEVICE: 'Device voice only' }[mode];
+/** The Sound tab of the host menu: its tiles and its buttons. */
+async function soundTab(page) {
   await page.keyboard.press('h'); await waitFor(page, () => window.__npg.view.menuOpen, null, 'the host menu');
-  await page.click('.menu__tabs .tab[data-tab="sound"]');
-  const ok = await tap(page, new RegExp(`^${label.replace('+', '\\+')}$`)); await page.click('#menuClose'); return ok;
+  await page.click('.menu__tabs .tab[data-tab="sound"]'); await sleep(150);
+  const seen = await page.evaluate(() => ({ tiles: [...document.querySelectorAll('#menuBody .tile h3')].map((x) => x.textContent.trim()), buttons: [...document.querySelectorAll('#menuBody button')].map((x) => x.textContent.trim()), text: document.getElementById('menuBody').textContent }));
+  await tap(page, /^Test$/, '#menuBody'); await sleep(400);
+  const test = await page.evaluate(() => window.__npg.voicedLog.at(-1));
+  await page.click('#menuClose'); return { ...seen, test };
 }
 const lineupOf = async (page, count, photos = true) => { for (let i = 0; i < count; i++) await addPlayer(page, NAMES[i], photos && i % 3 !== 2 ? face(i) : null); };
 
@@ -521,13 +533,13 @@ scenarios.teams = async () => {
     check(cap.includes(a0) && cap.includes(b0), `the caption names both ("${cap}")`);
     await sleep(700);
     const voiced = await page.evaluate(() => window.__npg.voicedLog.filter((e) => e.cueId === 'APP-DRAFT-SWAP-01'));
-    check(voiced.length === 1 && voiced[0].by === 'clip' && voiced[0].clips.join() === 'app-draft-swap-01.s2', 'and the narrator says only the recorded words with no name in them', JSON.stringify(voiced));
+    check(voiced.length === 1 && voiced[0].clips.join() === 'app-draft-swap-01.s2', 'and the narrator says only the recorded words with no name in them', JSON.stringify(voiced));
     await holdText(page, /^Hold: shuffle again$/, 1500);
     await playNight(page, { until: (s) => s.phase === 'TEAM_DRAFT' && s.draft === 'REVEALED' && !s.busy });
     const z = await teams(); check(z.A.length >= 1 && z.B.length >= 1 && Math.abs(z.A.length - z.B.length) <= 1, `"shuffle again" deals new teams: ${size(z)}`);
     await playNight(page, { until: (s) => s.phase === 'HUB' });
     const s = await t.state(); check(s.draft.status === 'LOCKED' && s.players.every((p) => p.teamId), 'teams locked, on to the scoreboard');
-    check(!(await page.evaluate(() => window.__tts)).some((x) => hasName(x)), 'nothing handed to the device voice had a name in it');
+    await silentDevice(page, `${count} players, teams`);
     networkChecks(t, `${count} players`); await t.close();
   }
 };
@@ -570,11 +582,23 @@ scenarios.storage = async () => {
 };
 
 /** One whole night through the real controls, and everything that must be true at the end of it. */
-async function night({ players, mode, width, height, seed, label, policy, expect = {} }) {
-  const t = await open({ width, height }); const { page } = t; const names = NAMES.slice(0, players);
+async function night({ players, width, height, seed, label, policy, expect = {}, oldVoiceSetting = null, soundMenu = false }) {
+  // oldVoiceSetting ('FILL' or 'DEVICE'): this browser was used with the earlier build, and its saved settings chose a device voice, a speed and a pitch.
+  const t = await open({ width, height });
+  const { page } = t; const names = NAMES.slice(0, players);
+  if (oldVoiceSetting) {
+    await page.evaluate((narrator) => localStorage.setItem('public-christmas-games:settings', JSON.stringify({ voiceURI: 'tripwire', rate: 1.1, pitch: 1.05, voiceOn: true, sfxOn: true, musicOn: true, muted: false, reduceMotion: null, dimStage: false, voiceSource: narrator })), oldVoiceSetting);
+    await t.load();
+    const kept = await page.evaluate(() => Object.keys(window.__npg.settings()).sort().join());
+    check(kept === 'dimStage,musicOn,muted,reduceMotion,sfxOn,voiceOn', `${label}: the saved choice of a device voice (${oldVoiceSetting}) is dropped on load (settings now: ${kept})`);
+  }
   await startShow(page);
-  if (mode !== 'AUTO') check(await setNarrator(page, mode), `${label}: narrator set to ${mode} in the host menu`);
-  const sinceSetting = await page.evaluate(() => window.__npg.voicedLog.length);
+  if (soundMenu) {
+    const m = await soundTab(page);
+    check(m.tiles.join() === 'Announcer,Mix' && !m.buttons.some((b) => /^(Previous|Next)$|device voice|Recorded \+|narrator/i.test(b)) && !/Speed|Pitch|Narrator/.test(m.tiles.join()), `${label}: the Sound tab has no voice picker, no narrator choice, no speed and no pitch (tiles: ${m.tiles.join(', ')})`, JSON.stringify(m.buttons));
+    check(/No device voice ever reads a line\./.test(m.text), `${label}: the Sound tab says the narrator is the recording or nothing`);
+    check(m.test?.cueId === 'APP-SOUND-01' && m.test.clips.join() === 'app-sound-01', `${label}: its Test button plays the recorded sound check`, JSON.stringify(m.test));
+  }
   await lineupOf(page, players); await tap(page, /^Lineup done/);
   const started = Date.now(); const screens = []; const broken = [];
   const cut = new Set();
@@ -582,7 +606,7 @@ async function night({ players, mode, width, height, seed, label, policy, expect
   await sleep(400); await shot(page, `${label.replace(/\W+/g, '-')}-podium`);
   const r = await page.evaluate(() => { const n = window.__npg; const s = n.state(); return { phase: s.phase, finale: n.gv.finale, sb: n.scoreboard(), w: n.winnerStage(), tts: window.__tts, voiced: n.voicedLog, captions: n.spokenLog, rounds: s.rounds.map((x) => ({ status: x.status, sale: !!x.sale })), teams: { A: s.players.filter((p) => p.teamId === 'A').length, B: s.players.filter((p) => p.teamId === 'B').length }, swaps: s.swapWindows.map((x) => x.status), offers: s.sellOffers.map((o) => o.status), tiebreak: s.tiebreak?.status ?? null, podiumCards: document.querySelectorAll('#podiumCast .pchip').length, podiumPictures: document.querySelectorAll('#podiumCast .pchip .has-pic img').length }; });
   const per = r.sb.rounds.map((x) => `${x.A}-${x.B}${x.sold ? '*' : ''}`).join(' ');
-  note(`${label}: ${Math.round((Date.now() - started) / 1000)} s, ${per} = ${r.sb.A}-${r.sb.B}, winner ${r.w.winner}${r.w.decidedBy === 'SUDDEN_DEATH' ? ' by sudden death' : ''}, MVP ${r.w.mvp.map((m) => m.nickname).join(' and ') || 'nobody'}, ${r.rounds.filter((x) => x.sale).length} sold, swaps ${r.swaps.join('/')}, ${r.captions.length} captions, ${r.voiced.filter((v) => v.by === 'clip').length} recorded lines, ${r.tts.length} device-voice lines`);
+  note(`${label}: ${Math.round((Date.now() - started) / 1000)} s, ${per} = ${r.sb.A}-${r.sb.B}, winner ${r.w.winner}${r.w.decidedBy === 'SUDDEN_DEATH' ? ' by sudden death' : ''}, MVP ${r.w.mvp.map((m) => m.nickname).join(' and ') || 'nobody'}, ${r.rounds.filter((x) => x.sale).length} sold, swaps ${r.swaps.join('/')}, ${r.captions.length} captions: ${r.voiced.length} lines from the recorded narrator, ${r.captions.filter((cap) => !cap.spoken).length} captions shown in silence`);
   check(end === 'podium' && r.phase === 'FINALE' && r.rounds.every((x) => x.status === 'COMPLETE'), `${label}: all eight games played to the winners' podium without getting stuck`, `${r.phase} ${JSON.stringify(r.rounds)}`);
   const opener = players < 4 ? 6 + players : 10; const sold = r.rounds.some((x) => x.sale);
   check(r.sb.rounds.every((x, i) => x.A + x.B <= 10 && (x.sold || x.A + x.B === (i === 0 ? opener : 10))) && r.sb.A === r.sb.rounds.reduce((n, x) => n + x.A, 0) && r.sb.B === r.sb.rounds.reduce((n, x) => n + x.B, 0) && (sold || r.sb.A + r.sb.B === 70 + opener), `${label}: the score adds up (${sold ? 'sold games pay 4 plus at most 6' : `${70 + opener} points in all`}${players < 4 ? `; the opening bracket pays ${opener} with ${players} players` : ''})`, per);
@@ -593,25 +617,27 @@ async function night({ players, mode, width, height, seed, label, policy, expect
   // Narration: names on screen, never in a voice.
   const shown = r.captions.filter((cap) => hasName(cap.text, names)).length;
   check(shown >= 6, `${label}: players' names are shown in captions (${shown} of ${r.captions.length} captions)`);
-  check(!r.tts.some((x) => hasName(x, names)), `${label}: the device voice was never handed a name (${r.tts.length} lines)`, r.tts.filter((x) => hasName(x, names)).slice(0, 2).join(' | '));
-  check(!r.voiced.some((v) => hasName(v.text, names) || v.clips.some((cl) => hasName(cl, names) || /val__name__/.test(cl))), `${label}: no recorded clip chosen was a clip of a name`);
-  const nameCueByDevice = r.voiced.filter((v) => v.by === 'device' && r.captions.some((cap) => cap.cueId === v.cueId && hasName(cap.text, names)));
-  if (mode === 'AUTO') check(nameCueByDevice.length === 0, `${label}: with the recorded narrator, no line that shows a name went to the device voice`, nameCueByDevice.slice(0, 3).map((v) => v.cueId).join());
-  else check(nameCueByDevice.length > 0 && nameCueByDevice.every((v) => !hasName(v.text, names)), `${label}: the device voice read the name-free wording of ${nameCueByDevice.length} name lines (e.g. "${nameCueByDevice[0]?.text}")`);
-  if (mode === 'DEVICE') check(r.voiced.slice(sinceSetting).every((v) => v.by === 'device'), `${label}: device voice only: once it was chosen, no recorded clip was played (${r.voiced.length - sinceSetting} lines)`, r.voiced.slice(sinceSetting).filter((v) => v.by !== 'device').slice(0, 3).map((v) => v.cueId).join());
+  // Joe or silence: nothing reached for the device's text-to-speech, and every voiced line was recorded clips from the clip list.
+  check(r.tts.touched.length === 0 && r.tts.said.length === 0, `${label}: JOE OR SILENCE: the device's text-to-speech was never reached for in the whole night (tripwire: ${r.tts.touched.length} touches, ${r.tts.said.length} lines)`, JSON.stringify(r.tts).slice(0, 300));
+  const stray = r.voiced.filter((v) => !v.clips.length || !v.clips.every((cl) => LISTED_CLIPS.has(cl)));
+  check(r.voiced.length > 40 && stray.length === 0, `${label}: every one of the ${r.voiced.length} voiced lines was recorded clips from the clip list`, stray.slice(0, 3).map((v) => `${v.cueId}: ${v.clips.join('+')}`).join(' | '));
+  const silent = r.captions.filter((cap) => !cap.spoken); const silentCues = [...new Set(silent.map((cap) => cap.cueId))];
+  check(silent.length > 0 && r.captions.length === r.voiced.length + silent.length, `${label}: every caption was either voiced by a recording or shown in silence (${r.voiced.length} + ${silent.length} = ${r.captions.length}); ${silentCues.length} different lines were silent`, `${r.voiced.length} voiced, ${silent.length} silent, ${r.captions.length} captions`);
+  check(!r.voiced.some((v) => v.clips.some((cl) => hasName(cl, names) || /val__name__/.test(cl))), `${label}: no recorded clip chosen was a clip of a name`);
+  note(`${label}: the lines shown in silence: ${silentCues.sort().join(' ')}`);
   check(!t.log.requests.some((q) => hasName(decodeURIComponent(q.url), names)), `${label}: no request carried a name`);
   check(broken.length === 0, `${label}: nothing overflowed on any of the ${screens.length} screens at ${width} x ${height}`, broken.slice(0, 4).join(' | '));
   if (cut.size) note(`${label}: on ${cut.size} of those screens the smallest cards end a seven-letter name in an ellipsis (${[...cut].slice(0, 4).join(', ')}${cut.size > 4 ? ', …' : ''}); the caption shows it in full`);
   networkChecks(t, label); await t.close();
 }
 scenarios.nights = async () => {
-  head('5. Whole nights: all eight games, generic players, names shown and never spoken');
-  const list = flag('quick') ? [{ players: 5, mode: 'AUTO', width: 1920, height: 1080, seed: 7, label: '5 players, recorded narrator, TV' }] : [
-    { players: 5, mode: 'AUTO', width: 1920, height: 1080, seed: 7, label: '5 players, recorded narrator, TV' },
-    { players: 12, mode: 'AUTO', width: 390, height: 844, seed: 11, label: '12 players, recorded narrator, phone upright' },
-    { players: 8, mode: 'FILL', width: 844, height: 390, seed: 23, label: '8 players, recorded + device voice, phone on its side' },
-    { players: 3, mode: 'DEVICE', width: 1366, height: 768, seed: 5, label: '3 players, device voice only, laptop' },
-    { players: 2, mode: 'AUTO', width: 1920, height: 1080, seed: 3, label: '2 players, recorded narrator, TV' },
+  head('5. Whole nights: all eight games, generic players, the recorded narrator or silence, names shown and never spoken');
+  const list = flag('quick') ? [{ players: 5, width: 1920, height: 1080, seed: 7, label: '5 players, TV', soundMenu: true, oldVoiceSetting: 'DEVICE' }] : [
+    { players: 5, width: 1920, height: 1080, seed: 7, label: '5 players, TV', soundMenu: true },
+    { players: 12, width: 390, height: 844, seed: 11, label: '12 players, phone upright' },
+    { players: 8, width: 844, height: 390, seed: 23, label: '8 players, phone on its side, an old "recorded + device voice" save', oldVoiceSetting: 'FILL' },
+    { players: 3, width: 1366, height: 768, seed: 5, label: '3 players, laptop, an old "device voice only" save', oldVoiceSetting: 'DEVICE', soundMenu: true },
+    { players: 2, width: 1920, height: 1080, seed: 3, label: '2 players, TV' },
   ];
   for (const cfg of list) await night(cfg);
 };
@@ -619,7 +645,7 @@ scenarios.level = async () => {
   head('6. A level night: sudden death decides it');
   // Two players. One wins the opening bracket 5-3; the other hits three canes to two (6-4); everything else is shared. 39 all.
   const behind = (s) => (s.score.A < s.score.B ? 'A' : 'B'); const thrown = {};
-  await night({ players: 2, mode: 'FILL', width: 1366, height: 768, seed: 9, label: '2 players, level score', expect: { suddenDeath: true }, policy: {
+  await night({ players: 2, width: 1366, height: 768, seed: 9, label: '2 players, level score', expect: { suddenDeath: true }, policy: {
     rps: () => 'left', cupMatch: () => true,
     sniper: (s) => { const id = s.round.play.order[s.round.play.cur]; thrown[id] = (thrown[id] ?? 0) + 1; return s.turnTeam === behind(s) || thrown[id] < 3 ? 'Hit' : 'Miss'; },
     ttt: () => /^Draw/, pong: () => 2, hands: () => [3, 3], wrap: () => /^Tie/, mic: () => /^Correct$/, sell: () => 'REFUSE',

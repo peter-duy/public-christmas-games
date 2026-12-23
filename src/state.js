@@ -2043,31 +2043,23 @@ export function createStore(opts) {
     return store;
 }
 export const DEFAULT_SETTINGS = {
-    voiceURI: null,
-    rate: 0.97,
-    pitch: 1,
     voiceOn: true,
     sfxOn: true,
     musicOn: true,
     muted: false,
     reduceMotion: null,
     dimStage: false,
-    voiceSource: 'AUTO',
 };
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+/** Only the settings this build has are kept. A save from an earlier build that chose a device voice loads without that choice. */
 export function clampSettings(x) {
     const s = { ...DEFAULT_SETTINGS, ...x };
     return {
-        voiceURI: typeof s.voiceURI === 'string' ? s.voiceURI : null,
-        rate: clamp(Number(s.rate) || DEFAULT_SETTINGS.rate, 0.85, 1.1),
-        pitch: clamp(Number(s.pitch) || DEFAULT_SETTINGS.pitch, 0.9, 1.05),
         voiceOn: s.voiceOn !== false,
         sfxOn: s.sfxOn !== false,
         musicOn: s.musicOn !== false,
         muted: s.muted === true,
         reduceMotion: s.reduceMotion === true ? true : s.reduceMotion === false ? false : null,
         dimStage: s.dimStage === true,
-        voiceSource: s.voiceSource === 'DEVICE' ? 'DEVICE' : s.voiceSource === 'FILL' ? 'FILL' : 'AUTO',
     };
 }
 export function loadSettings(storage) {
@@ -2449,13 +2441,13 @@ export function selfTest() {
         const r = run(s, { type: 'TEAMS_LOCK' });
         return !r.ok && r.state === s ? true : 'illegal transition was accepted';
     });
-    check('Settings: the narrator choice survives a save, and a damaged setting falls back to the recorded narrator', () => {
-        if (clampSettings({}).voiceSource !== 'AUTO')
-            return 'the default is not the recorded narrator';
-        if (clampSettings({ voiceSource: 'FILL' }).voiceSource !== 'FILL' || clampSettings({ voiceSource: 'DEVICE' }).voiceSource !== 'DEVICE')
-            return 'a choice does not survive a save';
-        if (clampSettings({ voiceSource: 'nonsense' }).voiceSource !== 'AUTO')
-            return 'a damaged setting did not fall back';
+    check('Settings: the recorded narrator is the only voice; a saved choice of a device voice is dropped on load', () => {
+        const old = clampSettings({ voiceSource: 'DEVICE', voiceURI: 'x', rate: 1.1, pitch: 1, voiceOn: false, muted: true });
+        for (const gone of ['voiceSource', 'voiceURI', 'rate', 'pitch'])
+            if (gone in old || gone in DEFAULT_SETTINGS)
+                return `the ${gone} setting is still here`;
+        if (old.voiceOn !== false || old.muted !== true || clampSettings({}).voiceOn !== true)
+            return 'the switches the build still has did not survive a save';
         return 'pronunciations' in clampSettings({}) || 'renderStyle' in clampSettings({}) ? 'a setting from the cast build is still here' : true;
     });
     check('Games: all eight deal from a seed, the same seed deals the same game, and a save from another schema is set aside, never guessed at', () => {

@@ -1247,15 +1247,14 @@ function onCaption(e: { text: string; cueId: string; spoken: boolean }): void {
   if (spokenLog.length > 4000) spokenLog.shift();
 }
 
-/** Everything that was handed to a voice, in order: the recorded clips played and the text given to the device voice. For the test scripts. */
-const voicedLog: { cueId: string; by: 'clip' | 'device'; clips: string[]; text: string }[] = [];
-function onVoiced(e: { cueId: string; by: 'clip' | 'device'; clips?: string[]; text?: string }): void {
-  voicedLog.push({ cueId: e.cueId, by: e.by, clips: e.clips ?? [], text: e.text ?? '' });
+/** Every line that was voiced, in order, with the recorded clips that were played for it. Nothing else can voice a line. For the test scripts. */
+const voicedLog: { cueId: string; clips: string[] }[] = [];
+function onVoiced(e: { cueId: string; clips: string[] }): void {
+  voicedLog.push({ cueId: e.cueId, clips: e.clips });
   if (voicedLog.length > 4000) voicedLog.shift();
 }
 
-function onStatus(_status: AudioStatus, note: string | null): void {
-  if (note) notice(note, 'Captions are the official signal. Host menu, Sound, to retry the voice.');
+function onStatus(_status: AudioStatus): void {
   if (app) paintHud();
 }
 
@@ -2336,13 +2335,6 @@ const toggle = (label: string, on: boolean, run: () => void): HTMLButtonElement 
 };
 const stepper = (text: string, minus: () => void, plus: () => void): HTMLElement =>
   h('div', { class: 'stepper' }, mini('', minus, 'cream', 'i-minus'), h('output', { text }), mini('', plus, 'cream', 'i-plus'));
-/** The three narrators, as the Sound tab names and explains them. */
-const NARRATOR: Readonly<Record<Settings['voiceSource'], [string, string]>> = {
-  AUTO: ['Recorded narrator', 'The recorded narrator. A line that shows a player’s name plays a recorded team call where there is one; otherwise it is a caption with its sound effect.'],
-  FILL: ['Recorded + device voice', 'The recorded narrator, and this device’s voice reads a version with no name in it of each line that shows a player’s name.'],
-  DEVICE: ['Device voice only', 'This device’s voice reads every line, using the version with no name in it wherever a line shows a player’s name.'],
-};
-
 function paintMenu(): void {
   const s = state();
   const body = $('menuBody');
@@ -2350,32 +2342,12 @@ function paintMenu(): void {
   const out: HTMLElement[] = [];
 
   if (view.menuTab === 'sound') {
-    const voices = audio.speech.voices();
-    const english = voices.filter((v) => /^en/i.test(v.lang));
-    const list = english.length ? english : voices;
-    const at = Math.max(0, list.findIndex((v) => v.uri === settings.voiceURI));
-    const pick = (d: number): void => {
-      if (!list.length) return;
-      setSettings({ voiceURI: list[(at + d + list.length) % list.length]!.uri });
-      say(line('APP-SOUND-01'));
-    };
     out.push(
-      tile('Announcer voice',
-        h('p', { text: list.length ? (settings.voiceURI ? `${list[at]!.name} (${list[at]!.lang})` : 'Automatic: best English voice on this device') : 'This device offers no voices. Captions and beeps will carry the show.' }),
-        row(mini('Previous', () => pick(-1)), mini('Next', () => pick(1)), mini('Test', () => { unlockAudio(); director.retryVoice(); say(line('APP-SOUND-01')); }, 'gold', 'i-sound')),
-        h('p', { text: `${STATUS_LABEL[director.status()]}. This is the device voice: it is used for lines the recorded narrator does not have.` }),
+      tile('Announcer',
+        h('p', { text: 'The recorded narrator, or nothing. A line that has no recording is shown as its caption and stays silent. No device voice ever reads a line.' }),
+        row(mini('Test', () => { unlockAudio(); say(line('APP-SOUND-01')); }, 'gold', 'i-sound')),
+        h('p', { text: `${STATUS_LABEL[director.status()]}. A player’s name is only ever shown on screen. No voice says it.` }),
       ),
-      tile('Narrator',
-        row(...(['AUTO', 'FILL', 'DEVICE'] as const).map((v) => {
-          const b = mini(NARRATOR[v][0], () => setSettings({ voiceSource: v }), settings.voiceSource === v ? 'gold' : 'cream');
-          b.setAttribute('aria-pressed', String(settings.voiceSource === v));
-          return b;
-        })),
-        h('p', { text: NARRATOR[settings.voiceSource][1] }),
-        h('p', { text: 'Whoever narrates, a player’s name is only ever shown on screen. No voice says it.' }),
-      ),
-      tile('Speed', stepper(`${Math.round(settings.rate * 100)}%`, () => setSettings({ rate: settings.rate - 0.03 }), () => setSettings({ rate: settings.rate + 0.03 })), h('p', { text: '85% to 110%. Clear beats fast.' })),
-      tile('Pitch', stepper(settings.pitch.toFixed(2), () => setSettings({ pitch: settings.pitch - 0.05 }), () => setSettings({ pitch: settings.pitch + 0.05 }))),
       tile('Mix',
         row(toggle('Voice', settings.voiceOn, () => setSettings({ voiceOn: !settings.voiceOn })), toggle('Effects', settings.sfxOn, () => setSettings({ sfxOn: !settings.sfxOn })), toggle('Music', settings.musicOn, () => setSettings({ musicOn: !settings.musicOn }))),
         row(toggle('Mute everything', settings.muted, toggleMute)),
@@ -4095,7 +4067,7 @@ function wire(): void {
 /* Audio is never fatal. iOS suspends the sound engine when the route changes (AirPlay on or off, a call, the lock
    screen); the next touch wakes it. A promise nobody was waiting on is noted once and never stops the show. */
 function hardenAudio(): void {
-  document.addEventListener('pointerdown', () => { if (view.unlocked) { try { director.unlock(); } catch { /* the device voice carries on */ } } }, { capture: true, passive: true });
+  document.addEventListener('pointerdown', () => { if (view.unlocked) { try { director.unlock(); } catch { /* the captions carry on */ } } }, { capture: true, passive: true });
   let noted = false;
   window.addEventListener('unhandledrejection', (e) => {
     e.preventDefault();
@@ -4185,7 +4157,7 @@ function boot(): void {
     }).catch(() => undefined);
   }
   // A handle for the test scripts in docs/. Read-only use; the show never depends on it.
-  (window as unknown as { __npg: unknown }).__npg = { state, view, gv, spokenLog, voicedLog, clipStats: () => audio.clipStats(), photos: () => [...photoUrls.keys()], prepareAhead, demos: DEMOS, buildDemo, setDemo, currentRound: () => currentRound(state()), activeTeamPlayers, winnerStage: () => winnerStage(state()), scoreboard: () => scoreboard(state()) };
+  (window as unknown as { __npg: unknown }).__npg = { state, view, gv, settings: () => ({ ...settings }), spokenLog, voicedLog, clipStats: () => audio.clipStats(), photos: () => [...photoUrls.keys()], prepareAhead, demos: DEMOS, buildDemo, setDemo, currentRound: () => currentRound(state()), activeTeamPlayers, winnerStage: () => winnerStage(state()), scoreboard: () => scoreboard(state()) };
 }
 
 if (typeof document !== 'undefined') {

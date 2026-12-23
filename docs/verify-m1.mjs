@@ -7,7 +7,7 @@
 
    It drives the same compiled modules the phone runs: the reducer and ledger
    (src/state.js), the scoring economy and Host Ready code (src/games.js) and
-   the announcer engine (src/announcer.js) with fake speech on a virtual clock. */
+   the announcer engine (src/announcer.js) with a fake clip player on a virtual clock (there is no other voice to fake). */
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -652,18 +652,29 @@ await test('captions are cut into sentence-sized pieces of at most 140 character
 class VClock { t = 0; q = []; n = 0; now = () => this.t; setTimeout = (fn, ms) => { const id = ++this.n; this.q.push({ id, at: this.t + Math.max(0, ms), fn }); return id; }; clearTimeout = (id) => { this.q = this.q.filter((x) => x.id !== id); };
   async settle() { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); }
   async advance(ms) { const end = this.t + ms; for (;;) { await this.settle(); const due = this.q.filter((x) => x.at <= end).sort((a, b) => a.at - b.at || a.id - b.id)[0]; if (!due) break; this.t = due.at; this.q = this.q.filter((x) => x !== due); due.fn(); } this.t = end; await this.settle(); } }
+/* The recorded narrator, faked. It is the only voice the engine has, so it is the only one there is to fake: a clip
+   starts, runs its length and ends; or it fails; or it never starts ('stall'); or it never reports its end ('noend').
+   A key that begins "joe:" is a recording of the words after it (see L below) and runs 60 ms a character. */
 function rig(over = {}) {
   const clk = new VClock(); const log = []; let live = 0; let maxLive = 0; const settings = { ...S.DEFAULT_SETTINGS, ...over.settings };
-  const speech = { mode: over.mode ?? 'normal', ok: true, available() { return this.ok; }, voices: () => [], cancel() { if (this.cur) { clk.clearTimeout(this.cur.a); clk.clearTimeout(this.cur.b); live = 0; log.push(`cancel@${clk.t}`); this.cur = null; } },
-    speak(text, _o, cb) { live++; maxLive = Math.max(maxLive, live); log.push(`speak@${clk.t}:${text}`); const cur = { a: 0, b: 0 }; this.cur = cur; if (this.mode === 'stall') return; if (this.mode === 'error') { cur.a = clk.setTimeout(() => { live = 0; cb.onError('synthesis-failed'); }, 20); return; }
-      cur.a = clk.setTimeout(() => { log.push(`start@${clk.t}`); cb.onStart(); }, 40); if (this.mode !== 'noend') cur.b = clk.setTimeout(() => { live = 0; this.cur = null; log.push(`end@${clk.t}`); cb.onEnd(); }, 40 + text.length * 60); } };
-  const clipSet = new Set(over.clips ?? []); const clips = { fail: over.clipFail ?? false, has: (k) => clipSet.has(k), stop() {}, play(k, cb) { log.push(`clip@${clk.t}:${k}`); if (this.fail) { clk.setTimeout(() => cb.onError('clip'), 10); return; } clk.setTimeout(() => cb.onStart(), 5); clk.setTimeout(() => cb.onEnd(), 900); } };
+  const clipSet = new Set(over.clips ?? []); const joe = over.joe ?? true;
+  const clips = { mode: over.mode ?? (over.clipFail ? 'fail' : 'normal'), cur: null,
+    has: (k) => clipSet.has(k) || (joe && k.startsWith('joe:') && !/~\d$/.test(k)),
+    stop() { if (this.cur) { clk.clearTimeout(this.cur.a); clk.clearTimeout(this.cur.b); live = 0; log.push(`cancel@${clk.t}`); this.cur = null; } },
+    play(k, cb) { live++; maxLive = Math.max(maxLive, live); log.push(`clip@${clk.t}:${k}`); const cur = { a: 0, b: 0 }; this.cur = cur; const said = typeof k === 'string' && k.startsWith('joe:') ? k.slice(4) : null;
+      if (this.mode === 'stall') return; if (this.mode === 'fail') { cur.a = clk.setTimeout(() => { live = 0; this.cur = null; cb.onError('clip'); }, 10); return; }
+      cur.a = clk.setTimeout(() => { log.push(`start@${clk.t}`); cb.onStart(); }, said === null ? 5 : 40); if (this.mode !== 'noend') cur.b = clk.setTimeout(() => { live = 0; this.cur = null; log.push(`end@${clk.t}`); cb.onEnd(); }, said === null ? 900 : 40 + said.length * 60); } };
   const sfx = { unlock: () => true, ready: () => true, play: (n) => log.push(`sfx@${clk.t}:${n}`), duck: (on) => log.push(`duck:${on}`), freeze() {}, setMix() {} };
-  const captions = []; const statuses = [];
-  const director = new A.AudioDirector({ clock: clk, speech, clips, sfx, hooks: { onCaption: (e) => { captions.push(e); log.push(`caption@${clk.t}:${e.text}`); }, onStatus: (s, n) => statuses.push([s, n]) } }, settings);
-  return { clk, log, speech, clips, director, captions, statuses, settings, maxLive: () => maxLive, runner: new A.BeatRunner(director, clk) };
+  const captions = []; const statuses = []; const voiced = [];
+  const director = new A.AudioDirector({ clock: clk, clips, sfx, hooks: { onCaption: (e) => { captions.push(e); log.push(`caption@${clk.t}:${e.text}`); }, onStatus: (s) => statuses.push(s), onVoiced: (e) => voiced.push(e) } }, settings);
+  return { clk, log, clips, director, captions, statuses, voiced, settings, maxLive: () => maxLive, runner: new A.BeatRunner(director, clk) };
 }
-const L = (text, cueId = 'T-01') => ({ cueId, caption: text, speech: text, clipKeys: [cueId.toLowerCase()] });
+/* A tripwire where a browser keeps its text-to-speech: if anything in the engine ever reached for it, these tests would know.
+   The names are put together from pieces so that this file, too, never spells them out (verify-public.mjs scans every file). */
+const TTS_TOUCHED = []; const TTS_GLOBALS = [['speech', 'Synthesis'].join(''), ['Speech', 'Synthesis', 'Utterance'].join(''), ['webkit', 'Speech', 'Synthesis'].join('')];
+for (const name of TTS_GLOBALS) Object.defineProperty(globalThis, name, { configurable: true, get() { TTS_TOUCHED.push(name); return undefined; } });
+/** A made-up line. With the default cue id it has a recording of exactly its words (a "joe:" key); with a real cue id it has one only if the rig lists it. */
+const L = (text, cueId = 'T-01') => ({ cueId, caption: text, speech: text, clipKeys: [cueId === 'T-01' ? `joe:${text}` : cueId.toLowerCase()] });
 
 await test('names are shown, never spoken: every line that shows a name has a name-free spoken form or is a caption only (all 274 cues, with a marker name)', () => {
   const MARK = 'Qqzzvx'; const lower = MARK.toLowerCase();
@@ -721,81 +732,90 @@ await test('the clip list of this build: no clip of a name, no whole-line take o
   console.log(`        ${m.clips.length} clips listed${onDisk.length ? `, ${onDisk.length} on disk` : ' (audio folder not assembled here: list checked on its own)'}`);
 });
 
-head('11. AudioDirector (fake speech, virtual clock)');
-await test('caption appears with the line, before the voice starts; a new line interrupts, speech never overlaps', async () => {
+head('11. AudioDirector (the recorded narrator or silence; fake clips, virtual clock)');
+await test('caption appears with the line, before the voice starts; a new line interrupts, the voice never overlaps itself', async () => {
   const r = rig(); const first = r.director.speak(L('First line of the show.')); await r.clk.advance(100);
   const second = r.director.speak(L('Second line.')); eq(await first, 'cancelled', 'first'); await r.clk.advance(5000); eq(await second, 'ended', 'second');
-  ok(r.log.indexOf('caption@0:First line of the show.') < r.log.indexOf('speak@0:First line of the show.'), 'caption first'); eq(r.maxLive(), 1, 'utterances alive at once'); eq(r.captions.every((c) => c.spoken), true, 'spoken flag');
+  ok(r.log.indexOf('caption@0:First line of the show.') < r.log.indexOf('clip@0:joe:First line of the show.'), 'caption first'); eq(r.maxLive(), 1, 'recordings playing at once'); eq(r.captions.every((c) => c.spoken), true, 'spoken flag');
+  eq(r.voiced.map((v) => v.clips), [['joe:First line of the show.'], ['joe:Second line.']], 'what was voiced: the recordings, and nothing else');
 });
-await test(`a voice that has not started after ${A.STALL_MS} ms: captions plus a beep, a notice, and the show moves on`, async () => {
-  const r = rig({ mode: 'stall' }); let done = null; r.director.speak(L('Stalled line one.')).then((o) => (done = o)); await r.clk.advance(A.STALL_MS - 1); eq(done, null, 'still waiting');
-  await r.clk.advance(2); ok(r.log.includes(`sfx@${A.STALL_MS}:beep`), 'beep at the stall mark'); eq(r.statuses.at(-1), ['VOICE', 'The voice stalled. Captions and beeps carry on.'], 'notice');
-  await r.clk.advance(4000); eq(done, 'ended', 'line completed as a caption'); await Promise.all([r.director.speak(L('Stalled line two.')), r.clk.advance(8000)]);
-  eq(r.director.status(), 'SFX_ONLY', 'after two stalls the device voice is no longer asked'); const asked = r.log.filter((x) => x.startsWith('speak@')).length; await Promise.all([r.director.speak(L('Third.')), r.clk.advance(4000)]); eq(r.log.filter((x) => x.startsWith('speak@')).length, asked, 'no third attempt');
-  r.speech.mode = 'normal'; r.director.retryVoice(); await Promise.all([r.director.speak(L('Back.')), r.clk.advance(4000)]); eq(r.director.status(), 'VOICE', 'retry brings it back');
-  // Nobody presses anything: the rest ends by itself, so one bad patch cannot silence the voice for the night.
-  const q = rig({ mode: 'stall' }); await Promise.all([q.director.speak(L('One.')), q.clk.advance(9000)]); await Promise.all([q.director.speak(L('Two.')), q.clk.advance(9000)]); eq(q.director.status(), 'SFX_ONLY', 'rested after two stalls');
-  q.speech.mode = 'normal'; await q.clk.advance(A.VOICE_RETRY_MS); const before = q.log.filter((x) => x.startsWith('speak@')).length; await Promise.all([q.director.speak(L('Eight games. Eighty points.')), q.clk.advance(6000)]);
-  eq(q.log.filter((x) => x.startsWith('speak@')).length, before + 1, 'the device voice is asked again after the rest'); eq(q.director.status(), 'VOICE', 'and is back without the host doing anything');
-  const z = rig({ mode: 'stall' }); await Promise.all([z.director.speak(L('One.')), z.clk.advance(9000)]); await Promise.all([z.director.speak(L('Two.')), z.clk.advance(9000)]); await z.clk.advance(A.VOICE_RETRY_MS); await Promise.all([z.director.speak(L('Three.')), z.clk.advance(9000)]); eq(z.director.status(), 'SFX_ONLY', 'a voice that is still dead rests again after one try, not two');
+await test('JOE OR SILENCE: a line with no recording is its caption and nothing else. No voice, no beep, held for its reading time, and the show moves on', async () => {
+  const r = rig({ joe: false }); eq(r.director.status(), 'VOICE', 'the narrator is on; this line simply has no recording');
+  let done = null; const text = 'Silent night.'; r.director.speak(L(text)).then((o) => (done = o)); await r.clk.advance(A.readingMs(text) - 1); eq(done, null, 'the caption is held for its reading time');
+  await r.clk.advance(1); eq(done, 'ended', 'then the line ends by itself'); eq(r.captions, [{ text, cueId: 'T-01', spoken: false }], 'one caption, marked as not voiced');
+  eq([r.log.filter((x) => x.startsWith('clip@')).length, r.log.filter((x) => x.startsWith('sfx@')).length, r.voiced.length], [0, 0, 0], 'no clip, no sound effect in its place, nothing voiced');
+  // A long line with no recording: sentence-sized captions one after another, each held for its own reading time. Still silent.
+  const long = 'The winning team takes seven points. The other team takes three. A draw is five each. Ten total. And one more sentence here, so that this caption runs past one hundred and forty characters.';
+  const parts = A.chunkText(long); ok(parts.length > 1, 'the test line is not long enough'); const q = rig({ joe: false }); let over = null; q.director.speak(L(long)).then((o) => (over = o));
+  const total = parts.reduce((n, part) => n + A.readingMs(part), 0); await q.clk.advance(total - 1); eq(over, null, 'every piece gets its time'); await q.clk.advance(1); eq(over, 'ended', 'and then it is over');
+  eq([q.captions.map((c) => c.text), q.captions.some((c) => c.spoken), q.log.filter((x) => /^(clip|sfx)@/.test(x))], [parts, false, []], 'the pieces in order, none voiced, no sound');
+  // Every line of the script, with the narrator on and nothing in the clip list: a caption, silent, and over by itself.
+  let n = 0; for (const id of Object.keys(A.SCRIPT)) { const keys = [...A.SCRIPT[id].matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]); const v = Object.fromEntries(keys.map((k) => [k, 'two']));
+    const z = rig({ joe: false }); const l = A.line(id, v, v); const p = z.director.speak(l); await z.clk.advance(120000); eq(await p, 'ended', `${id} ends by itself`);
+    ok(z.captions.length >= 1 && z.captions.every((c) => !c.spoken) && z.captions.map((c) => c.text).join(' ') === (z.captions.length === 1 ? l.caption : A.chunkText(l.caption).join(' ')), `${id}: the caption is not what was shown`);
+    eq([z.voiced.length, z.log.filter((x) => /^(clip|sfx)@/.test(x)).length], [0, 0], `${id}: something sounded for a line with no recording`); n++; }
+  console.log(`        ${n} scripted lines played with no recording available: each one a caption, silent, and over by itself`);
 });
-await test('a voice that starts but never reports an end is ended by the watchdog', async () => {
-  const r = rig({ mode: 'noend' }); let done = null; r.director.speak(L('This never ends by itself.')).then((o) => (done = o)); await r.clk.advance(3000); eq(done, null, 'not yet'); await r.clk.advance(4000); eq(done, 'ended', 'watchdog');
+await test('JOE OR SILENCE: the engine has no device voice. No speech driver, no voice picker, no voice setting', async () => {
+  for (const gone of ['createWebSpeechDriver', 'pickVoice', 'STALL_MS', 'VOICE_RETRY_MS']) ok(!(gone in A), `src/announcer.js still exports ${gone}`);
+  for (const gone of ['voiceSource', 'voiceURI', 'rate', 'pitch']) ok(!(gone in S.DEFAULT_SETTINGS) && !(gone in S.clampSettings({ voiceSource: 'DEVICE', voiceURI: 'x', rate: 1, pitch: 1 })), `the ${gone} setting is still here`);
+  const r = rig(); ok(typeof r.director.retryVoice === 'undefined', 'the director still has a device voice to retry');
+  // A setting saved by the earlier build ("device voice only") changes nothing: the recording plays, and a line without one is silent.
+  const old = rig({ clips: ['open-03'], settings: { voiceSource: 'DEVICE', voiceURI: 'x', rate: 1.1, pitch: 1 } }); await Promise.all([old.director.speak(A.line('OPEN-03')), old.clk.advance(2000)]); eq(old.voiced, [{ cueId: 'OPEN-03', clips: ['open-03'] }], 'an old "device voice" setting: the recording still plays');
+  const old2 = rig({ settings: { voiceSource: 'DEVICE' } }); await Promise.all([old2.director.speak(A.line('OPEN-03')), old2.clk.advance(9000)]); eq([old2.voiced, old2.captions.every((c) => !c.spoken), old2.log.filter((x) => /^(clip|sfx)@/.test(x))], [[], true, []], 'an old "device voice" setting and no recording: a caption, silent');
 });
-await test('no speech engine at all: captions only with beeps, never blocked', async () => {
-  const r = rig(); r.speech.ok = false; eq(r.director.status(), 'SFX_ONLY', 'status'); let done = null; r.director.speak(L('Silent night.')).then((o) => (done = o)); await r.clk.advance(1400); eq(done, 'ended', 'done'); eq([r.captions[0].spoken, r.log.filter((x) => x.includes('speak@')).length, r.log.filter((x) => x.includes(':beep')).length], [false, 0, 1], 'caption + beep');
+await test('a clip that starts but never reports an end, or never starts at all, is ended by the watchdog; nothing else takes the line over', async () => {
+  for (const mode of ['noend', 'stall']) { const r = rig({ mode }); let done = null; const text = 'This never ends by itself.'; r.director.speak(L(text)).then((o) => (done = o)); const limit = A.estimateSpeechMs(text) * 2.5 + 4000;
+    await r.clk.advance(limit - 1); eq(done, null, `${mode}: not yet`); await r.clk.advance(1); eq(done, 'ended', `${mode}: watchdog`); eq(r.log.filter((x) => /^(clip|sfx)@/.test(x)), [`clip@0:joe:${text}`], `${mode}: the one clip was asked for, and nothing after it`); }
 });
-await test('mute: speech stops at once, the caption stays, nothing replays on unmute', async () => {
+await test('a clip that will not play: the line carries on as its caption, in silence, and ends by itself', async () => {
+  const r = rig({ clips: ['open-03'], clipFail: true }); const l = A.line('OPEN-03'); let done = null; r.director.speak(l).then((o) => (done = o)); await r.clk.advance(10 + A.readingMs(l.caption) - 1); eq(done, null, 'held for its reading time after the clip failed');
+  await r.clk.advance(1); eq(done, 'ended', 'then over'); eq(r.captions.map((c) => c.spoken), [true, false], 'the caption is marked again, as not voiced');
+  eq(r.log.filter((x) => /^(clip|sfx)@/.test(x)), ['clip@0:open-03'], 'the clip was tried once; no beep and no other voice followed');
+});
+await test('mute: the voice stops at once, the caption stays, nothing replays on unmute', async () => {
   const r = rig(); let done = null; r.director.speak(L('A long line that will be muted halfway through.')).then((o) => (done = o)); await r.clk.advance(500);
   r.director.applySettings({ ...r.settings, muted: true }); ok(r.log.includes('cancel@500'), 'cancelled in the same tick'); eq(r.director.status(), 'CAPTIONS_ONLY', 'status'); await r.clk.advance(3000); eq(done, 'ended', 'the line ends as a caption');
-  const before = r.log.length; r.director.applySettings({ ...r.settings, muted: false }); await r.clk.advance(5000); eq(r.log.slice(before).filter((x) => x.startsWith('speak@')), [], 'nothing stale replays');
+  const before = r.log.length; r.director.applySettings({ ...r.settings, muted: false }); await r.clk.advance(5000); eq(r.log.slice(before).filter((x) => x.startsWith('clip@')), [], 'nothing stale replays');
   r.director.playSfx('chime'); ok(r.log.at(-1).endsWith(':chime'), 'effects are back');
 });
-await test('recorded clip by cue id when listed, device voice when it is not or when the clip fails', async () => {
-  const a = rig({ clips: ['open-03'] }); await Promise.all([a.director.speak(A.line('OPEN-03')), a.clk.advance(2000)]); eq([a.log.some((x) => x.includes('clip@0:open-03')), a.log.some((x) => x.startsWith('speak@'))], [true, false], 'clip played');
-  const b = rig({ clips: ['open-03'], clipFail: true }); await Promise.all([b.director.speak(A.line('OPEN-03')), b.clk.advance(9000)]); ok(b.log.some((x) => x.startsWith('speak@10:Tonight will be filled')), 'fell back to the device voice');
-  const c = rig({ clips: ['open-03'], settings: { voiceSource: 'DEVICE' } }); await Promise.all([c.director.speak(A.line('OPEN-03')), c.clk.advance(9000)]); ok(!c.log.some((x) => x.startsWith('clip@')), 'device voice forced');
+await test('recorded clip by cue id when listed; when it is not listed the line is a caption alone', async () => {
+  const a = rig({ clips: ['open-03'] }); await Promise.all([a.director.speak(A.line('OPEN-03')), a.clk.advance(2000)]); eq([a.log.some((x) => x.includes('clip@0:open-03')), a.captions.map((c) => c.spoken)], [true, [true]], 'clip played');
+  const b = rig({}); await Promise.all([b.director.speak(A.line('OPEN-03')), b.clk.advance(9000)]); eq([b.log.filter((x) => /^(clip|sfx)@/.test(x)), b.captions.map((c) => [c.text, c.spoken])], [[], [[A.SCRIPT['OPEN-03'], false]]], 'not listed: the caption, silent');
+  const c = rig({ clips: ['open-03'], settings: { voiceOn: false } }); await Promise.all([c.director.speak(A.line('OPEN-03')), c.clk.advance(9000)]); eq([c.log.filter((x) => x.startsWith('clip@')), c.director.status()], [[], 'SFX_ONLY'], 'narrator switched off: no clip is played, effects carry on');
   const d = rig({ clips: ['game5-result-01__santa'] }); await Promise.all([d.director.speak(A.line('GAME5-RESULT-01', { team: 'Santa' })), d.clk.advance(2000)]); ok(d.log.some((x) => x.includes('clip@0:game5-result-01__santa')), 'per-team variant');
 });
-await test('a line that shows a name: the recorded narrator plays a name-free clip or the line is a caption; the device voice is never handed a name, in any narrator mode', async () => {
-  const said = (r) => r.log.filter((x) => /^(clip|speak)@/.test(x)).map((x) => x.replace(/^(clip|speak)@\d+:/, '$1 '));
+await test('a line that shows a name: the recorded narrator plays a name-free clip, or the line is a caption in silence; no name is ever in what is voiced', async () => {
+  const said = (r) => r.log.filter((x) => /^clip@/.test(x)).map((x) => x.replace(/^clip@\d+:/, 'clip '));
   const throwLine = () => A.line('GAME2-RESULT-01', { team: 'Santa' }, { nickname: 'Zwee' });
   const run = async (over, l = throwLine()) => { const r = rig(over); const done = r.director.speak(l); await r.clk.advance(30000); eq(await done, 'ended', 'the line ends by itself'); return r; };
-  // Recorded narrator (the default). Nothing recorded for the line: its caption, held long enough to read, and no voice.
-  const a = await run({}); eq(said(a), [], 'recorded narrator, no clip: no voice'); eq(a.captions.map((c) => [c.text, c.spoken]), [['Zwee takes the throw!', false]], 'the caption carries the name');
+  // Nothing recorded for the line: its caption, held long enough to read, and no voice.
+  const a = await run({}); eq(said(a), [], 'no clip: no voice'); eq(a.captions.map((c) => [c.text, c.spoken]), [['Zwee takes the throw!', false]], 'the caption carries the name');
   // The recorded team call stands in for it.
   const b = await run({ clips: ['board-02.s1'] }); eq(said(b), ['clip board-02.s1'], 'the recorded team call'); eq(b.captions[0], { text: 'Zwee takes the throw!', cueId: 'GAME2-RESULT-01', spoken: true }, 'caption with the name, voice without it');
   // A take recorded later in the name-free words is used before the stand-in.
   const c = await run({ clips: ['game2-result-01.g__santa', 'board-02.s1'] }); eq(said(c), ['clip game2-result-01.g__santa'], 'a name-free take of the line wins');
-  // A clip that will not play does not hand the line to the device voice.
-  const d = await run({ clips: ['board-02.s1'], clipFail: true }); eq(said(d), ['clip board-02.s1'], 'a failed clip: no device voice for a name line');
-  // The fill-in narrator: the device voice reads the name-free words.
-  const e = await run({ settings: { voiceSource: 'FILL' } }); eq(said(e), ['speak Team Santa takes the throw!'], 'recorded + device voice'); const e2 = await run({ settings: { voiceSource: 'FILL' }, clips: ['board-02.s1'] }); eq(said(e2), ['clip board-02.s1'], 'recorded + device voice: a recorded stand-in still comes first');
-  const f = await run({ settings: { voiceSource: 'DEVICE' }, clips: ['board-02.s1'] }); eq(said(f), ['speak Team Santa takes the throw!'], 'device voice only');
-  // A caption-only line stays a caption whatever the narrator.
-  for (const voiceSource of ['AUTO', 'FILL', 'DEVICE']) { const g = await run({ settings: { voiceSource } }, A.line('APP-DRAFT-ROSTER-01', {}, { names: 'Zwee, Yuki and Xan' })); eq(said(g), [], `${voiceSource}: the team list is not said`); eq(g.captions[0].text, 'Team Santa: Zwee, Yuki and Xan.', 'and is shown'); }
-  // The sweep: every line that shows a name, every narrator, with every clip the manifest could ever hold and with none.
+  // A clip that will not play leaves the line as its caption.
+  const d = await run({ clips: ['board-02.s1'], clipFail: true }); eq(said(d), ['clip board-02.s1'], 'a failed clip: nothing else says a name line');
+  // A caption-only line stays a caption.
+  const g = await run({}, A.line('APP-DRAFT-ROSTER-01', {}, { names: 'Zwee, Yuki and Xan' })); eq(said(g), [], 'the team list is not said'); eq(g.captions[0].text, 'Team Santa: Zwee, Yuki and Xan.', 'and is shown');
+  // The sweep: every line that shows a name, with every clip the manifest could ever hold and with none.
   const MARK = 'Qqzzvx'; let lines = 0;
   for (const id of Object.keys(A.SCRIPT).filter(A.showsName)) {
     const keys = [...A.SCRIPT[id].matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]);
     const values = Object.fromEntries(keys.filter((k) => !A.NAME_PLACEHOLDERS.includes(k)).map((k) => [k, /team/.test(k) ? 'Grinch' : 'two'])); const names = Object.fromEntries(keys.filter((k) => A.NAME_PLACEHOLDERS.includes(k)).map((k) => [k, MARK]));
-    for (const voiceSource of ['AUTO', 'FILL', 'DEVICE']) for (const everyClip of [false, true]) {
-      const r = rig({ settings: { voiceSource } }); if (everyClip) r.clips.has = (k) => !/~/.test(k);
-      const done = r.director.speak(A.line(id, { ...values, team: 'Grinch', other_team: 'Santa', ...names }, names)); await r.clk.advance(60000); eq(await done, 'ended', `${id} ${voiceSource}`);
-      ok(!said(r).join(' | ').toLowerCase().includes(MARK.toLowerCase()), `${id} ${voiceSource}: a voice was given the name: ${said(r).join(' | ')}`);
-      if (voiceSource === 'AUTO') ok(!said(r).some((x) => x.startsWith('speak ')), `${id}: the recorded narrator handed a name line to the device voice`);
-      ok(r.captions.some((cap) => cap.text.includes(MARK)), `${id} ${voiceSource}: the name is not on screen`); lines++;
+    for (const everyClip of [false, true]) {
+      const r = rig({}); if (everyClip) r.clips.has = (k) => !/~/.test(k);
+      const done = r.director.speak(A.line(id, { ...values, team: 'Grinch', other_team: 'Santa', ...names }, names)); await r.clk.advance(60000); eq(await done, 'ended', `${id}`);
+      ok(!JSON.stringify([said(r), r.voiced]).toLowerCase().includes(MARK.toLowerCase()), `${id}: the name is in what was voiced: ${said(r).join(' | ')}`);
+      if (!everyClip) eq(said(r), [], `${id}: with no recording the line must be silent`);
+      ok(r.captions.some((cap) => cap.text.includes(MARK)), `${id}: the name is not on screen`); lines++;
     }
   }
-  console.log(`        ${lines} name lines spoken through the director (3 narrators, with and without clips): the name was on screen every time and in no voice`);
-});
-await test('voice choice: saved voice, else local en-US, else local English, else default; novelty voices never auto-picked', () => {
-  const v = (name, lang, local = true, isDefault = false) => ({ uri: name, name, lang, local, isDefault });
-  const list = [v('Zarvox', 'en-US'), v('Thomas', 'fr-FR', true, true), v('Daniel', 'en-GB'), v('Samantha', 'en-US'), v('Google US English', 'en-US', false), v('Ava (Premium)', 'en-US')];
-  eq([A.pickVoice(list, null).name, A.pickVoice(list, 'Daniel').name, A.pickVoice(list.slice(0, 3), null).name, A.pickVoice([list[1]], null).name, A.pickVoice([], null)], ['Ava (Premium)', 'Daniel', 'Daniel', 'Thomas', null], 'choices');
+  console.log(`        ${lines} name lines played through the director (with every clip and with none): the name was on screen every time and in no voice`);
 });
 
-await test('recorded variants: a whole-line clip first, then several takes in rotation, then pieces played in order, then the device voice', async () => {
+await test('recorded variants: a whole-line clip first, then several takes in rotation, then pieces played in order, then the caption alone', async () => {
   // Pieces: fixed stretches are numbered pieces of the cue, values are shared value clips. A line that shows a name has no pieces at all.
   eq(A.line('BOARD-02', { santa_points_words: 'twenty-six', grinch_points_words: 'twenty-one' }).segments, ['board-02.s1', 'val__say__twenty-six', 'board-02.s2', 'val__say__twenty-one'], 'a score line in pieces');
   eq(A.line('GAME3-LIVE-01', { team: 'Santa' }).segments, ['game3-live-01.s1', 'val__say__santa', 'game3-live-01.s2'], 'fixed words, the team, fixed words');
@@ -807,14 +827,14 @@ await test('recorded variants: a whole-line clip first, then several takes in ro
   eq(A.line('FINALE-02', { santa_points_words: 'forty', grinch_points_words: 'forty' }).segments, ['finale-02.s1', 'val__say__forty', 'board-02.s2', 'val__say__forty'], 'the final score in pieces');
   eq(A.line('GAME7-RESULT-02', { santa_count_words: 'nine', grinch_count_words: 'seven' }).segments, ['board-02.s1', 'val__say__nine', 'game7-result-02.s2', 'val__say__seven'], 'the Chopstick Cup tally in pieces');
   for (const [gone, same] of Object.entries(A.SAME_WORDS)) { const words = (key) => { const [id, n] = key.split('.s'); return A.SCRIPT[id.toUpperCase()].split(/\{[a-z_]+\}/).filter((x) => /[a-z]/i.test(x))[Number(n) - 1].replace(/[^a-z ]/gi, '').trim().toLowerCase(); }; eq(words(gone), words(same), `${gone} and ${same} are the same words`); }
-  const said = (r) => r.log.filter((x) => /^(clip|speak)@/.test(x)).map((x) => x.replace(/^(clip|speak)@\d+:/, '$1 '));
+  const said = (r) => r.log.filter((x) => /^(clip)@/.test(x)).map((x) => x.replace(/^(clip)@\d+:/, '$1 '));
   const score = () => A.line('BOARD-02', { santa_points_words: 'twelve', grinch_points_words: 'nine' });
   // 1. The whole line recorded for these values wins over pieces.
   const a = rig({ clips: ['board-02__twelve_nine', 'board-02.s1', 'val__say__twelve', 'board-02.s2', 'val__say__nine'] }); await Promise.all([a.director.speak(score()), a.clk.advance(3000)]); eq(said(a), ['clip board-02__twelve_nine'], 'whole line first');
   // 2. No whole line: the pieces, in order, as one clip call.
   const b = rig({ clips: ['board-02.s1', 'val__say__twelve', 'board-02.s2', 'val__say__nine'] }); await Promise.all([b.director.speak(score()), b.clk.advance(3000)]); eq(said(b), ['clip board-02.s1,val__say__twelve,board-02.s2,val__say__nine'], 'pieces in order');
-  // 3. A piece is missing: the device voice says the whole line. Never half and half.
-  const c = rig({ clips: ['board-02.s1', 'board-02.s2', 'val__say__nine'] }); await Promise.all([c.director.speak(score()), c.clk.advance(9000)]); ok(said(c).length >= 1 && said(c).every((x) => x.startsWith('speak ')) && said(c).join(' ').includes('twelve'), 'a missing piece hands the line to the device voice');
+  // 3. A piece is missing: the whole line is a caption, silent. Never half and half.
+  const c = rig({ clips: ['board-02.s1', 'board-02.s2', 'val__say__nine'] }); await Promise.all([c.director.speak(score()), c.clk.advance(9000)]); eq([said(c), c.captions.map((x) => [x.text, x.spoken])], [[], [['Team Santa, twelve. Team Grinch, nine.', false]]], 'a missing piece: no part of the line is played, the caption stands alone');
   // 4. Several takes: all of them come round before any repeats, never the same one twice running, same order every night.
   const takes = ['open-01', 'open-01~2', 'open-01~3']; const order = async () => { const r = rig({ clips: takes }); for (let i = 0; i < 9; i++) await Promise.all([r.director.speak(A.line('OPEN-01')), r.clk.advance(3000)]); return said(r).map((x) => x.slice(5)); };
   const o1 = await order(); const o2 = await order(); eq(o1, o2, 'the rotation is the same every time');
@@ -823,26 +843,25 @@ await test('recorded variants: a whole-line clip first, then several takes in ro
   // 5. Takes of a value variant and of pieces rotate too.
   const d = rig({ clips: ['game5-result-01__santa', 'game5-result-01__santa~2'] }); for (let i = 0; i < 2; i++) await Promise.all([d.director.speak(A.line('GAME5-RESULT-01', { team: 'Santa' })), d.clk.advance(4000)]); eq(said(d).map((x) => x.slice(5)).sort(), ['game5-result-01__santa', 'game5-result-01__santa~2'], 'two takes of a team variant');
 });
-await test('clips are prepared ahead: a step hands every line it will speak to the clip driver before the first word, with the take it will use; nothing is prepared when the device voice is chosen', async () => {
+await test('clips are prepared ahead: a step hands every line it will speak to the clip driver before the first word, with the take it will use', async () => {
   const r = rig({ clips: ['open-01', 'open-01~2', 'open-02', 'game3-live-01.s1', 'val__say__santa', 'game3-live-01.s2', 'board-02.s2'] }); const asked = []; r.clips.prepare = (keys) => asked.push([...keys]);
   const seq = { id: 't', beats: [{ line: A.line('OPEN-01') }, { line: A.line('OPEN-02') }, { line: A.line('GAME3-LIVE-01', { team: 'Santa' }) }, { line: A.line('ENTRY-02') }, { line: A.line('GAME6-LIVE-01', { team: 'Grinch' }, { nickname: 'Zwee' }) }] };
   const done = r.runner.run(seq); eq(asked.length, 1, 'one prepare call when the step starts'); eq(asked[0].slice(1), ['open-02', 'game3-live-01.s1', 'val__say__santa', 'game3-live-01.s2', 'board-02.s2'], 'every recorded line of the step, pieces and stand-ins included; a line with no clip is left out');
   await Promise.all([done, r.clk.advance(60000)]); const played = r.log.filter((x) => x.startsWith('clip@')).map((x) => x.split(':')[1]); eq(played[0], asked[0][0], 'the take that was prepared is the take that is played'); eq(played.slice(1), ['open-02', 'game3-live-01.s1,val__say__santa,game3-live-01.s2', 'board-02.s2'], 'then the rest');
-  const dv = rig({ clips: ['open-01'], settings: { voiceSource: 'DEVICE' } }); const none = []; dv.clips.prepare = (k) => none.push(k); dv.director.prepare([A.line('OPEN-01')]); eq(none, [], 'device voice chosen: nothing is fetched');
   const old = rig({ clips: ['open-01'] }); old.director.prepare([A.line('OPEN-01')]); ok(true, 'a clip driver without prepare is fine');
 });
 await test('a beat with a floor: a delegation card always gets its time in the centre and its flight, however short, late or silent the line is; a long line is never cut', async () => {
   const deal = (r, n = 3) => { const at = []; const seq = { id: 'deal', beats: Array.from({ length: n }, (_, i) => ({ line: L(`Card ${i}`, 'INTRO-08'), holdMs: 450, minMs: 1480, enter: () => at.push(r.clk.t) })) }; return { at, done: r.runner.run(seq) }; };
-  for (const [name, over] of [['muted', { settings: { muted: true } }], ['clip fails', { clips: ['intro-08'], clipFail: true }], ['no clip, device voice', {}], ['clip ready', { clips: ['intro-08'] }]]) {
+  for (const [name, over] of [['muted', { settings: { muted: true } }], ['clip fails', { clips: ['intro-08'], clipFail: true }], ['no clip: caption alone', {}], ['clip ready', { clips: ['intro-08'] }]]) {
     const r = rig(over); const { at, done } = deal(r); await Promise.all([done, r.clk.advance(60000)]); const gaps = at.slice(1).map((t, i) => t - at[i]);
     eq(at.length, 3, `${name}: three cards`); ok(gaps.every((g) => g >= 1480), `${name}: the next card came up after ${gaps.join(', ')} ms; a card needs 1480`);
   }
   const m = rig({}); const at = []; const quiet = m.runner.run({ id: 'quiet', beats: [0, 1, 2].map(() => ({ holdMs: 450, minMs: 1480, enter: () => at.push(m.clk.t) })) }); await Promise.all([quiet, m.clk.advance(60000)]); eq(at.slice(1).map((t, i) => t - at[i]), [1480, 1480], 'with nothing to say the cards are dealt on the floor exactly');
-  const slow = rig({ mode: 'noend' }); const long = deal(slow, 2); await Promise.all([long.done, slow.clk.advance(120000)]); ok(long.at[1] - long.at[0] > 1480, 'a line that runs long still gets its full time');
+  const slow = rig({ clips: ['intro-08'], mode: 'noend' }); const long = deal(slow, 2); await Promise.all([long.done, slow.clk.advance(120000)]); ok(long.at[1] - long.at[0] > 1480, 'a line that runs long still gets its full time');
 });
-await test('a beat on its own clock: the scan lasts exactly its length whether the voice is instant, slow, stalled or missing; Freeze holds it and Skip ends it at once', async () => {
+await test('a beat on its own clock: the scan lasts exactly its length whether the recording is ready, failing, never starting, never ending or missing; Freeze holds it and Skip ends it at once', async () => {
   const scan = (r) => { const at = {}; const seq = { id: 'scan', beats: [{ line: L('Scanning… scanning…', 'ENTRY-03'), fixedMs: 2200, enter: () => (at.scan = r.clk.t) }, { line: L('Identity confirmed.', 'ENTRY-04'), enter: () => (at.reveal = r.clk.t) }], settle: () => (at.settled = r.clk.t) }; return { at, done: r.runner.run(seq) }; };
-  for (const [name, over] of [['clip ready', { clips: ['entry-03'] }], ['clip fails', { clips: ['entry-03'], clipFail: true }], ['no clip, device voice', {}], ['device voice stalls', { mode: 'stall' }], ['device voice never ends', { mode: 'noend' }], ['muted', { settings: { muted: true } }]]) {
+  for (const [name, over] of [['clip ready', { clips: ['entry-03'] }], ['clip fails', { clips: ['entry-03'], clipFail: true }], ['no clip: caption alone', {}], ['clip never starts', { clips: ['entry-03'], mode: 'stall' }], ['clip never ends', { clips: ['entry-03'], mode: 'noend' }], ['muted', { settings: { muted: true } }]]) {
     const r = rig(over); const { at, done } = scan(r); await r.clk.advance(2199); eq([at.scan, at.reveal], [0, undefined], `${name}: still scanning at 2199 ms`); eq(r.captions[0]?.text, 'Scanning… scanning…', `${name}: the caption is up from the first frame`);
     await r.clk.advance(1); eq(at.reveal, 2200, `${name}: the reveal lands at exactly 2200 ms`); await Promise.all([done, r.clk.advance(30000)]); eq(r.captions.filter((c) => c.text.startsWith('Scanning')).length <= 2 && r.captions.at(-1).text, 'Identity confirmed.', `${name}: the caption follows the screen`);
   }
@@ -862,14 +881,14 @@ await test('beats run in order; the cue, the caption and the voice of a beat sta
   const r = rig(); const trace = []; const order = []; r.runner.onBeat = (id, i) => order.push(`${id}:${i}`); let out = null; r.runner.run(beats(r, trace)).then((o) => (out = o)); await r.clk.advance(20000);
   eq([out, trace, order], ['done', ['enter0:false', 'enter1:false', 'enter2:false', 'enter3:false'], ['demo:0', 'demo:1', 'demo:2', 'demo:3']], 'order');
   const at = (kind, text) => Number(r.log.find((x) => x.startsWith(`${kind}@`) && x.includes(text)).split('@')[1].split(':')[0]);
-  for (const text of ['Beat zero', 'Beat one', 'Beat three']) eq(at('caption', text), at('speak', text), `${text}: caption and voice at the same instant`);
+  for (const text of ['Beat zero', 'Beat one', 'Beat three']) eq(at('caption', text), at('clip', text), `${text}: caption and voice at the same instant`);
   eq(at('sfx', 'whoosh'), at('caption', 'Beat zero'), 'sound with its beat'); const ends = r.log.filter((x) => x.startsWith('end@')).map((x) => Number(x.slice(4)));
   ok(at('caption', 'Beat three') - ends[1] >= 1500, `hold (1000) and wait (500) honoured: ${at('caption', 'Beat three') - ends[1]}`);
 });
-await test('freeze mid-line: speech is cancelled in the same tick; resume says that line again without replaying its cue', async () => {
+await test('freeze mid-line: the voice is stopped in the same tick; resume says that line again without replaying its cue', async () => {
   const r = rig(); const trace = []; let out = null; r.runner.run(beats(r, trace)).then((o) => (out = o)); await r.clk.advance(900);
   const t = r.clk.t; r.runner.pause(); ok(r.log.includes(`cancel@${t}`), 'cancel at the freeze instant'); await r.clk.advance(60000); eq([out, trace], [null, ['enter0:false', 'enter1:false']], 'nothing moves while frozen');
-  r.runner.resume(); await r.clk.advance(20000); eq([out, trace.filter((x) => x.startsWith('enter1')).length, r.log.filter((x) => x.includes('speak@') && x.includes('Beat one')).length], ['done', 1, 2], 'line repeated, cue not');
+  r.runner.resume(); await r.clk.advance(20000); eq([out, trace.filter((x) => x.startsWith('enter1')).length, r.log.filter((x) => x.includes('clip@') && x.includes('Beat one')).length], ['done', 1, 2], 'line repeated, cue not');
 });
 await test('freeze during a dramatic pause keeps the time still owed', async () => {
   const r = rig(); const trace = []; r.runner.run(beats(r, trace)); await r.clk.advance(40 + 10 * 60 + 40 + 32 * 60 + 300); r.runner.pause(); await r.clk.advance(30000); eq(trace.length, 2, 'still in the hold'); r.runner.resume(); await r.clk.advance(600); eq(trace.length, 2, '700 ms of the hold remain'); await r.clk.advance(200); eq(trace.at(-1), 'enter2:false', 'then it moves on');
@@ -883,6 +902,11 @@ await test('skip: remaining cues land instantly, the last caption stays up; repl
 await test('resume after a refresh starts on the saved beat with earlier cues applied instantly; a new step cancels the old', async () => {
   const r = rig(); const trace = []; let out = null; r.runner.run(beats(r, trace), 2).then((o) => (out = o)); await r.clk.advance(10000); eq([out, trace], ['done', ['enter0:true', 'enter1:true', 'enter2:false', 'enter3:false']], 'from beat 2');
   const r2 = rig(); let a = null; r2.runner.run(beats(r2, [])).then((o) => (a = o)); await r2.clk.advance(200); const b = r2.runner.run({ id: 'next', beats: [{ line: L('Next step.') }] }); await r2.clk.advance(3000); eq([a, await b], ['cancelled', 'done'], 'handover');
+});
+await test('JOE OR SILENCE: through every test above, nothing reached for the browser\'s text-to-speech (tripwire on the three globals)', () => {
+  eq(TTS_TOUCHED, [], 'the engine reached for a device voice');
+  // And the tripwire is live: reading one of the names here is seen.
+  void globalThis[TTS_GLOBALS[0]]; eq(TTS_TOUCHED.length, 1, 'the tripwire is not wired'); TTS_TOUCHED.length = 0;
 });
 
 /* ============================== 3b. ASSET MAPPING ============================== */
@@ -898,9 +922,8 @@ await test('a player is a name and, if they like, a photo kept in this browser: 
   // No setting and no action knows a "render style": there is one kind of face.
   ok(!('renderStyle' in S.DEFAULT_SETTINGS) && !('pronunciations' in S.DEFAULT_SETTINGS), 'a render style or a pronunciation list is still a setting');
   const r = S.reduce(s, { type: 'SET_RENDER_STYLE', style: 'PIXEL', actionId: 'x', at: 1 }); ok(!r.ok && r.state === s && r.error.code === 'UNKNOWN_ACTION', 'the reducer accepted a render-style action');
-  eq(S.DEFAULT_SETTINGS.voiceSource, 'AUTO', 'the default narrator is the recorded one');
-  for (const v of ['AUTO', 'FILL', 'DEVICE']) eq(S.clampSettings({ ...S.DEFAULT_SETTINGS, voiceSource: v }).voiceSource, v, `narrator ${v}`);
-  eq(S.clampSettings({ ...S.DEFAULT_SETTINGS, voiceSource: 'ROBOT' }).voiceSource, 'AUTO', 'a damaged narrator setting falls back to the recorded narrator');
+  for (const gone of ['voiceSource', 'voiceURI', 'rate', 'pitch']) ok(!(gone in S.DEFAULT_SETTINGS) && !(gone in S.clampSettings({ ...S.DEFAULT_SETTINGS, voiceSource: 'DEVICE', voiceURI: 'x', rate: 1, pitch: 1 })), `a device-voice setting (${gone}) is still a setting`);
+  eq(Object.keys(S.DEFAULT_SETTINGS).sort(), ['dimStage', 'musicOn', 'muted', 'reduceMotion', 'sfxOn', 'voiceOn'], 'the settings this build has: the recorded narrator on or off, and nothing that chooses another voice');
 });
 await test('nine final backdrops, backdrop-01 to backdrop-09, mapped to the eighteen pages; two games reuse a room with no new art; each falls back to the opening scene', () => {
   eq(Object.values(G.BACKDROPS), Array.from({ length: 9 }, (_, i) => `assets/backdrops/backdrop-0${i + 1}.webp`), 'the nine file names');

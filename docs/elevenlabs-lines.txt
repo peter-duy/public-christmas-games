@@ -6,7 +6,7 @@ CAPTIONS: every line below is also the on-screen caption, word for word. To chan
 CUE IDS are stable: an id never changes meaning. The id is a fixed name, not the game's position (GAME2- is Rock Paper Scissors, the first game; GAME9- is Grab the Mic, the eighth). Ids that start with APP- are the host prompts and connecting lines.
 SECTION TITLES start with # and are not lines.
 
-NAMES ARE SHOWN, NEVER SPOKEN. Six placeholders carry a player's name: {nickname}, {entered_name}, {player_a}, {player_b}, {mvp_nickname}, {names}. A line with one of them is shown as written, with the name the player typed. No voice says it: there is no recording of any name in this build, and the device's own voice is never given one. What a voice says for such a line is its name-free form, listed in src/announcer.ts under SPOKEN (for example "Team Santa!" for INTRO-08, or "Team Grinch takes the throw!" for GAME2-RESULT-01). Lines under SHOWN_ONLY are captions and nothing else.
+NAMES ARE SHOWN, NEVER SPOKEN. Six placeholders carry a player's name: {nickname}, {entered_name}, {player_a}, {player_b}, {mvp_nickname}, {names}. A line with one of them is shown as written, with the name the player typed. No voice says it: there is no recording of any name in this build, and the build has no other voice. What is heard for such a line is a recording of its name-free form, listed in src/announcer.ts under SPOKEN (for example "Team Santa!" for INTRO-08, or "Team Grinch takes the throw!" for GAME2-RESULT-01). Lines under SHOWN_ONLY are captions and nothing else.
 Every other placeholder is a number in words, a team (Santa or Grinch), a box letter, a game title or a list of supplies.
 
 RECORDINGS. assets/audio/manifest.json lists the recorded clips this build uses. Nothing was recorded for the public build and nothing needs to be. Clip names:
@@ -15,7 +15,7 @@ RECORDINGS. assets/audio/manifest.json lists the recorded clips this build uses.
   a line in pieces                  <CUE-ID>.s1.mp3, <CUE-ID>.s2.mp3 …   the fixed words between two values
   a number or a team on its own     VAL__say__<word>.mp3                 VAL__say__twenty-six.mp3
   a second or third take            …~2.mp3, …~3.mp3
-A line with no clip is read by the device's own voice, unless it shows a name: then it is a caption with its sound effect (see the Narrator setting in the host menu).
+JOE OR SILENCE. A line with no clip is its caption alone, held long enough to read, and nothing is heard. No text-to-speech reads any line: the recorded narrator is the only voice in the build.
 If the name-free form of a line is ever recorded, save it as <CUE-ID>.g.mp3 (or <CUE-ID>.g__<values>.mp3), add it to the manifest, and the app uses it. No code changes.
 
 IN THE SCRIPT BUT NOT SPOKEN BY ANY SCREEN: OPEN-03, ENTRY-05, ENTRY-06, ENTRY-07, SWAP-02, FINALE-12, FINALE-13, SYS-02, SYS-03, SYS-04, SYS-07, SYS-08. They are kept so the cue ids stay stable.

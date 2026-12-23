@@ -13,7 +13,8 @@
    What it proves:
      1. the build is whole and its JavaScript is the TypeScript, compiled (when a compiler is at hand);
      2. the app starts with nobody in it and ships no picture of a person;
-     3. no voice can say a name: not a recorded clip, and not the device voice;
+     3. the only voice is the recorded narrator: no text-to-speech of the device is anywhere in the folder, a line
+        with no recording is a silent caption, and no recorded clip says a name;
      4. nothing leaves the device: no upload, no tracker, no outside address;
      5. every file the app can ask for is in the assembled folder, and nothing left behind is asked for;
      6. the storage and cache names are this app's own;
@@ -35,6 +36,7 @@ const ORIGINAL = opt('original') ? resolve(opt('original')) : null;
 let passed = 0, skipped = 0; const failures = []; let section = '';
 const head = (name) => { section = name; console.log(`\n${name}`); };
 const test = (name, fn) => { try { const r = fn(); if (r === 'skip') return; passed++; console.log(`  PASS  ${name}`); } catch (e) { failures.push(`${section} / ${name}: ${e.message}`); console.log(`  FAIL  ${name}\n        ${e.message}`); } };
+const testAsync = async (name, fn) => { try { await fn(); passed++; console.log(`  PASS  ${name}`); } catch (e) { failures.push(`${section} / ${name}: ${e.message}`); console.log(`  FAIL  ${name}\n        ${e.message}`); } };
 const skip = (name, why) => { skipped++; console.log(`  SKIP  ${name}\n        ${why}`); return 'skip'; };
 const ok = (cond, msg) => { if (!cond) throw new Error(msg); };
 const eq = (a, b, msg) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg}: got ${JSON.stringify(a)?.slice(0, 300)}, wanted ${JSON.stringify(b)?.slice(0, 300)}`); };
@@ -186,17 +188,63 @@ test('src/main.ts never puts a name where spoken values go: every line(…) and 
   ok(who && /return line\(cue, \{ \.\.\.\(team \? \{ team: teamWord\(team\) \} : \{\}\), \.\.\.extra \}, \{ nickname: nick\(id\) \}\);/.test(who[1]), 'who() no longer has the shape this check knows: values = team and extra, names = nickname');
   note(`${calls} calls`);
 });
-test('the device voice is reached in one place only, and is handed the name-free words', () => {
-  for (const [name, src] of [['src/main.ts', mainTs], ['src/state.ts', stateTs], ['src/games.ts', gamesTs], ['sw.js', swJs], ['index.html', html]]) ok(!/speechSynthesis|SpeechSynthesisUtterance/.test(code(src)), `${name} uses the device voice directly`);
-  const a = code(announcerTs);
-  eq((a.match(/new SpeechSynthesisUtterance\(/g) ?? []).length, 1, 'places where an utterance is made');
-  eq((a.match(/\.speech\.speak\(/g) ?? []).length, 1, 'places where the director hands text to the device voice');
-  ok(/this\.env\.speech\.speak\(say,/.test(a) && /const says = chunkText\(l\.speech\);/.test(a), 'the device voice is no longer given l.speech');
-  ok(/if \(!l\.speech \|\| \(l\.nameLine && this\.settings\.voiceSource === 'AUTO'\)\) return shown\(\);/.test(a), 'the guard that keeps a name line from the device voice under the recorded narrator is gone');
-  ok(!/val__name__/.test(a) && !/val__name__/.test(code(mainTs)), 'a name clip key can still be built');
-  eq(S.DEFAULT_SETTINGS.voiceSource, 'AUTO', 'default narrator');
-  // Every literal line built by hand in main.ts has nothing to say.
+test('no name clip key can be built, and every line built by hand in src/main.ts has nothing to voice', () => {
+  ok(!/val__name__/.test(code(announcerTs)) && !/val__name__/.test(code(mainTs)), 'a name clip key can still be built');
   for (const m of code(mainTs).matchAll(/speech:\s*([^,}]+)/g)) ok(/^''$|^""$/.test(m[1].trim()), `a hand-built line in src/main.ts has speech: ${m[1].trim()}`);
+});
+
+/* ============================== 3b. JOE OR SILENCE ============================== */
+head('3b. Joe or silence: the recorded narrator is the only voice; no device text-to-speech anywhere');
+/* The names of the browser's text-to-speech are put together from pieces here, so that this file passes its own scan:
+   a plain search of the whole folder for any of them finds nothing at all, this file included. */
+const TTS_WORDS = [['speech', 'Synthesis'], ['Speech', 'Synthesis', 'Utterance'], ['webkit', 'Speech'], ['get', 'Voices'], ['voices', 'changed'], ['responsive', 'Voice']].map((w) => w.join(''));
+const TTS_RX = new RegExp(TTS_WORDS.join('|'), 'i');
+const shipped = files.filter((f) => /^(index\.html|sw\.js|css\/.+\.css|src\/.+\.(ts|js))$/.test(f));
+test(`NO DEVICE VOICE IN SHIPPED CODE: none of ${TTS_WORDS.length} text-to-speech names appears in the page, the styles, the service worker or src/ (comments included)`, () => {
+  eq(shipped.length, 11, `the shipped code files (${shipped.join(', ')})`);
+  const hits = [];
+  for (const f of shipped) read(f).split('\n').forEach((text, n) => { const m = TTS_RX.exec(text); if (m) hits.push(`${f}:${n + 1}: ${m[0]}`); });
+  eq(hits, [], 'text-to-speech in shipped code. This build is the recorded narrator or silence: take it out');
+  note(`${shipped.length} files scanned raw, case-insensitive: ${shipped.join(', ')}`);
+});
+test('and nowhere else in the folder either: not in a tool, a test, a document or a file name', () => {
+  const hits = [];
+  for (const f of files) { if (TTS_RX.test(f)) hits.push(`${f} (file name)`); if (TEXT.test(f) && TTS_RX.test(read(f))) hits.push(f); }
+  eq(hits, [], 'files that name a text-to-speech interface');
+  note(`${files.length} file names and ${textFiles.length} text files scanned`);
+});
+test('the engine has one voice driver, the clip player: no speech driver, no voice picker, no narrator or voice setting, no beep in place of a voice', () => {
+  for (const gone of ['createWebSpeechDriver', 'pickVoice', 'STALL_MS', 'VOICE_RETRY_MS']) ok(!(gone in A), `src/announcer.js still exports ${gone}`);
+  eq(Object.keys(S.DEFAULT_SETTINGS).sort(), ['dimStage', 'musicOn', 'muted', 'reduceMotion', 'sfxOn', 'voiceOn'], 'the settings');
+  eq(Object.keys(S.clampSettings({ voiceSource: 'DEVICE', voiceURI: 'x', rate: 1, pitch: 1 })).sort(), Object.keys(S.DEFAULT_SETTINGS).sort(), 'a save from the earlier build that chose a device voice loads without that choice');
+  const a = code(announcerTs), m = code(mainTs);
+  ok(/export interface DirectorEnv \{\s*clock: Clock;\s*clips: ClipDriver;\s*sfx: SfxDriver;\s*hooks: DirectorHooks;\s*\}/.test(a), 'the director is handed something other than a clock, the clip player, the sound effects and its hooks');
+  eq((a.match(/this\.env\.clips\.play\(/g) ?? []).length, 1, 'places where the director starts a voice');
+  ok(!/SpeechDriver|voiceSource|voiceURI|\.speech\.|retryVoice|'beep'/.test(a), 'src/announcer.ts still has a part of the device voice');
+  ok(!/audio\.speech|voiceSource|voiceURI|retryVoice|settings\.rate|settings\.pitch|Device voice|device voice only/.test(m), 'src/main.ts still has a voice picker or a narrator choice');
+  ok(/No device voice ever reads a line\./.test(m), 'the Sound tab no longer says what the narrator is');
+  ok(!/<select[^>]*voice|id="voice/i.test(html), 'index.html has a voice picker');
+});
+await testAsync('a line with no recording is a caption held for its reading time, silent, for every line of the script', async () => {
+  // The real engine with a clip player that has no clips at all, on a clock that jumps: every line must end by itself with nothing voiced.
+  let checked = 0; const sounds = [];
+  for (const id of cues) {
+    const timers = []; let now = 0; const clock = { now: () => now, setTimeout: (fn, ms) => timers.push({ fn, at: now + ms }), clearTimeout: () => {} };
+    const captions = []; const voiced = [];
+    const director = new A.AudioDirector({ clock, clips: { has: () => false, play: (k) => sounds.push(`clip ${k}`), stop() {} }, sfx: { unlock: () => true, ready: () => true, play: (n) => sounds.push(`sfx ${n}`), duck() {}, freeze() {}, setMix() {} }, hooks: { onCaption: (e) => captions.push(e), onStatus() {}, onVoiced: (e) => voiced.push(e) } }, { ...S.DEFAULT_SETTINGS });
+    const keys = [...A.SCRIPT[id].matchAll(/\{([a-z_]+)\}/g)].map((x) => x[1]); const v = Object.fromEntries(keys.map((k) => [k, 'two'])); const l = A.line(id, v, v);
+    let outcome = null; director.speak(l).then((o) => (outcome = o));
+    for (let i = 0; i < 40 && outcome === null; i++) { await new Promise((r) => setImmediate(r)); const t = timers.shift(); if (t) { now = t.at; t.fn(); } }
+    ok(outcome === 'ended', `${id}: the line did not end by itself`); ok(captions.length > 0 && captions.every((c) => !c.spoken), `${id}: no caption, or a caption marked as voiced`);
+    const held = captions.reduce((n, c) => n + A.readingMs(c.text), 0); ok(now === held, `${id}: held ${now} ms, its captions need ${held} ms`); eq(voiced, [], `${id}: voiced`); checked++;
+  }
+  eq(sounds, [], 'something sounded for a line with no recording');
+  note(`${checked} lines: caption only, held for the reading time, nothing played`);
+});
+test('returning players get it: the service worker\'s shell cache is past the build that had the device voice', () => {
+  const n = Number(/const SHELL_CACHE = 'pcg-shell-(\d+)'/.exec(swJs)?.[1]);
+  ok(n >= 2, `the shell cache is pcg-shell-${n}. The build with the device voice was pcg-shell-1: the number must be higher so its saved copy is deleted`);
+  note(`shell cache pcg-shell-${n}`);
 });
 
 /* ============================== 4. NOTHING LEAVES THE DEVICE ============================== */

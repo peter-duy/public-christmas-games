@@ -1,26 +1,27 @@
 /* ==========================================================================
    The North Pole Games — src/announcer.ts
-   Script lines, speech, captions, sound effects.
+   Script lines, the recorded narrator, captions, sound effects.
 
-   - Every line is a cue id with a text fallback. The scripted cues are
+   - Every line is a cue id with its caption. The scripted cues are
      generated from docs/elevenlabs-lines.txt (run `node docs/build-cues.mjs`),
-     so the caption always matches the script word for word. A recorded clip
-     for a cue id plays when one is listed in assets/audio/manifest.json;
-     otherwise the device's own voice says the same text; otherwise the
-     caption stands alone with a beep.
+     so the caption always matches the script word for word.
+   - THE RECORDED NARRATOR, OR NOTHING. A recorded clip for a cue id plays
+     when one is listed in assets/audio/manifest.json. A line with no
+     recording is its caption alone, held long enough to read, and silent.
+     There is no synthetic voice in this build: no text is ever handed to a
+     voice of the device, for any line, name, fallback, error or setting.
    - NAMES ARE SHOWN, NEVER SPOKEN. This is the public build: players are
      whatever the host types. A line that shows a player's name has a caption
-     with the name in it and a separate spoken form with no name in it (SPOKEN
-     below). No clip key and no text given to a voice is ever built from a
-     name: line() takes names in their own argument and only the caption
-     reads it.
-   - AudioDirector is the only owner of speech and sound. Nothing else calls
-     speechSynthesis or WebAudio. Each utterance holds a token; anything that
-     interrupts bumps the token and stale callbacks fall on the floor.
+     with the name in it and a separate recorded form with no name in it
+     (SPOKEN below). No clip key is ever built from a name: line() takes
+     names in their own argument and only the caption reads it.
+   - AudioDirector is the only owner of the voice and of sound. Nothing else
+     touches WebAudio. Each line holds a token; anything that interrupts
+     bumps the token and stale callbacks fall on the floor.
    - BeatRunner plays one beat list per step: line, caption, sound and the
      on-screen cue all come from the same beat, so they cannot drift.
-   - Speech, clips, sound and the clock are passed in as small drivers. The
-     browser gets real ones; the tests get fakes with a virtual clock.
+   - Clips, sound and the clock are passed in as small drivers. The browser
+     gets real ones; the tests get fakes with a virtual clock.
    ========================================================================== */
 /* --------------------------------------------------------------------------
    Script
@@ -305,7 +306,7 @@ export const SCRIPT = {
 /* <cues:end> */
 /**
  * Lines that are not in the script file. There are none: since the script was finalized, every line the
- * show speaks (the APP- host prompts included) lives in docs/elevenlabs-lines.txt and reaches SCRIPT above through
+ * show has (the APP- host prompts included) lives in docs/elevenlabs-lines.txt and reaches SCRIPT above through
  * docs/build-cues.mjs. This stays as the place for a line added in a hurry; adopt it into the script file after.
  */
 export const APP_CUES = {};
@@ -327,10 +328,11 @@ export const showsName = (cueId) => placeholders(cueText(cueId) ?? '').some(isNa
 /** The recorded narrator saying "Team Santa" and "Team Grinch": the opening words of the leaderboard line. */
 export const TEAM_CALL = { santa: 'board-02.s1', grinch: 'board-02.s2' };
 /**
- * What is said in place of every line that shows a player's name. The caption keeps the scripted line with the
- * name in it; a voice only ever gets what is written here. Where the recorded narrator already has clips that fit
- * (a team call, "Leg one … chopsticks ready", "Team Santa, three. Team Grinch, five."), they stand in for the line.
- * A line recorded later in these exact words, as <CUE-ID>.g.mp3 or <CUE-ID>.g__<values>.mp3, is used before either.
+ * What is heard in place of every line that shows a player's name. The caption keeps the scripted line with the
+ * name in it. Where the recorded narrator already has clips that fit (a team call, "Leg one … chopsticks ready",
+ * "Team Santa, three. Team Grinch, five."), they stand in for the line. A line recorded later in the exact words
+ * written here, as <CUE-ID>.g.mp3 or <CUE-ID>.g__<values>.mp3, is used before them. With neither, the line is its
+ * caption and nothing is heard: these words are never read out by anything else.
  */
 export const SPOKEN = {
     // Contestant entry
@@ -436,13 +438,13 @@ function standInKeys(form, say) {
 }
 /**
  * Resolve a cue to a line.
- *   vars   the line's values that may be shown AND said: numbers in words, a team, a game title.
- *   names  players' names. They fill the caption and nothing else: no clip key and no spoken text is made from them.
+ *   vars   the line's values that may be shown AND heard: numbers in words, a team, a game title.
+ *   names  players' names. They fill the caption and nothing else: no clip key is made from them.
  * A value handed in under a name placeholder is treated as a name wherever it was put.
  *
- * A line with no name in it is spoken as it is written. Clip naming: a fixed line is <cue-id>.mp3, a line with
- * values is <cue-id>__<values>.mp3, or its pieces (segmentKeys). A missing clip is never an error.
- * A line that shows a name is spoken in its SPOKEN form, or not at all.
+ * A line with no name in it is recorded as it is written. Clip naming: a fixed line is <cue-id>.mp3, a line with
+ * values is <cue-id>__<values>.mp3, or its pieces (segmentKeys). A missing clip is never an error: the line is
+ * then its caption alone. A line that shows a name is heard in its SPOKEN form, or not at all.
  */
 export function line(cueId, vars = {}, names = {}) {
     const template = cueText(cueId);
@@ -471,7 +473,7 @@ export function line(cueId, vars = {}, names = {}) {
     if (!form)
         return out;
     const need = placeholders(form.text);
-    // A spoken form that asks for a name, or for a value the caller did not give, is not said at all.
+    // A recorded form that asks for a name, or for a value the caller did not give, is not looked for at all.
     if (need.some((k) => isName(k) || !(k in say)))
         return out;
     out.speech = fill(form.text, say);
@@ -483,7 +485,7 @@ export function line(cueId, vars = {}, names = {}) {
 }
 const ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
 const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
-/** 0 to 999 in words, the way standings are spoken: "twenty-six". */
+/** 0 to 999 in words, the way standings are recorded: "twenty-six". */
 export function numberWords(n) {
     const v = Math.trunc(Math.abs(n));
     const sign = n < 0 ? 'minus ' : '';
@@ -517,7 +519,7 @@ export function standingsLines(santa, grinch) {
     return out;
 }
 const CHUNK_MAX = 140;
-/** Sentence-sized pieces of at most about 140 characters. The caption shows the piece being spoken. */
+/** Sentence-sized pieces of at most about 140 characters: how a long caption with no recording is shown, a piece at a time. */
 export function chunkText(text, max = CHUNK_MAX) {
     const clean = text.replace(/\s+/g, ' ').trim();
     if (clean.length <= max)
@@ -556,92 +558,51 @@ export function chunkText(text, max = CHUNK_MAX) {
     flush();
     return out;
 }
-/** Rough speaking time, used only to size the watchdog. About 14.7 characters a second at rate 1. */
-export const estimateSpeechMs = (text, rate) => 350 + (text.length * 68) / Math.max(0.5, rate);
-/** How long a caption stays up when nothing is speaking it. */
+/** Rough length of a recorded line, used only to size the watchdog. About 14.7 characters a second. */
+export const estimateSpeechMs = (text) => 350 + text.length * 68;
+/** How long a caption stays up when no recording is playing with it. */
 export const readingMs = (text) => Math.max(1300, 500 + text.length * 55);
-/** Only these may sound over speech at full level. Everything else ducks 12 dB under the voice. */
+/** Only these may sound over the narrator at full level. Everything else ducks 12 dB under the voice. */
 const ESSENTIAL = new Set(['begin', 'buzzer']);
 export const STATUS_LABEL = {
     VOICE: 'Voice ready',
     SFX_ONLY: 'Sound effects only',
     CAPTIONS_ONLY: 'Captions only',
 };
-/** A device voice that has not begun speaking after this long is treated as stalled. Network voices need a moment. */
-export const STALL_MS = 2000;
-/**
- * After two stalls in a row the device voice is rested, so the show is not held up line after line. It is asked
- * again this long after it was rested: a slow start or one bad line never silences the voice for the night.
- */
-export const VOICE_RETRY_MS = 20000;
-const NOVELTY = /albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|fred|junior|kathy|ralph|rocko|grandma|grandpa|eddy|flo|reed|sandy|shelley|deranged|hysterical|princess/i;
-const KNOWN_GOOD = /samantha|ava|allison|susan|evan|nathan|zoe|joelle|noelle|tom|aaron|nicky|daniel|karen|moira|tessa|serena|oliver|kate|stephanie/i;
-/**
- * Choose a voice from what the device actually has. Never requires one.
- * Order: the host's saved choice, then a local en-US voice, then any local
- * English voice, then anything English, then the device default.
- */
-export function pickVoice(voices, preferredURI) {
-    if (!voices.length)
-        return null;
-    const saved = preferredURI ? voices.find((v) => v.uri === preferredURI) : undefined;
-    if (saved)
-        return saved;
-    const score = (v) => {
-        const lang = v.lang.replace('_', '-').toLowerCase();
-        let s = 0;
-        if (lang.startsWith('en'))
-            s += 100;
-        if (lang === 'en-us')
-            s += 40;
-        if (v.local)
-            s += 30;
-        if (/premium/i.test(v.name))
-            s += 25;
-        else if (/enhanced/i.test(v.name))
-            s += 20;
-        if (KNOWN_GOOD.test(v.name))
-            s += 10;
-        if (NOVELTY.test(v.name))
-            s -= 90;
-        if (v.isDefault)
-            s += 5;
-        return s;
-    };
-    return voices.slice().sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name))[0] ?? null;
-}
 export class AudioDirector {
     env;
     settings;
-    /** Development time scale for waits (?speed=4). Speech itself is never sped up. */
+    /** Development time scale for waits (?speed=4). A recording itself is never sped up. */
     speed = 1;
     token = 0;
-    stalls = 0;
-    voiceDown = false;
-    downAt = 0;
     last = null;
     settle = null;
-    endChunk = null;
+    endClip = null;
     timers = new Set();
     lastStatus = null;
     constructor(env, settings) {
         this.env = env;
         this.settings = settings;
     }
+    /** 'VOICE' means the recorded narrator can be heard: it is switched on and the sound engine is running. */
     status() {
         const s = this.settings;
-        if (s.muted)
+        if (s.muted || !this.env.sfx.ready())
             return 'CAPTIONS_ONLY';
-        if (s.voiceOn && !this.voiceDown && this.env.speech.available())
+        if (s.voiceOn)
             return 'VOICE';
-        return s.sfxOn && this.env.sfx.ready() ? 'SFX_ONLY' : 'CAPTIONS_ONLY';
+        return s.sfxOn ? 'SFX_ONLY' : 'CAPTIONS_ONLY';
     }
-    announceStatus(notice = null) {
+    announceStatus() {
         const now = this.status();
-        if (now === this.lastStatus && notice === null)
+        if (now === this.lastStatus)
             return;
         this.lastStatus = now;
-        this.env.hooks.onStatus(now, notice);
+        this.env.hooks.onStatus(now);
+    }
+    /** The sound engine started or stopped by itself (a route change, the lock screen): say what can be heard now. */
+    refreshStatus() {
+        this.announceStatus();
     }
     /** Call inside the first tap: creates or resumes the AudioContext. */
     unlock() {
@@ -656,19 +617,12 @@ export class AudioDirector {
         const nowMuted = next.muted || !next.voiceOn;
         if (nowMuted && !wasMuted) {
             // Silence at once. The line in flight finishes as a caption; nothing is queued to replay later.
-            this.env.speech.cancel();
             this.env.clips.stop();
             this.env.sfx.duck(false);
-            const end = this.endChunk;
-            this.endChunk = null;
+            const end = this.endClip;
+            this.endClip = null;
             end?.('muted');
         }
-        this.announceStatus();
-    }
-    /** After a stall the director stops asking the device voice. This asks again. */
-    retryVoice() {
-        this.voiceDown = false;
-        this.stalls = 0;
         this.announceStatus();
     }
     playSfx(name) {
@@ -723,11 +677,11 @@ export class AudioDirector {
         return null;
     }
     /**
-     * Lines that are about to be spoken. Their clips are fetched and decoded now, so the voice starts on time.
+     * Lines that are about to be played. Their clips are fetched and decoded now, so the voice starts on time.
      * The take chosen here is the take the line will use.
      */
     prepare(lines) {
-        if (!this.env.clips.prepare || this.settings.voiceSource === 'DEVICE')
+        if (!this.env.clips.prepare)
             return;
         const keys = [];
         for (const l of lines) {
@@ -749,17 +703,16 @@ export class AudioDirector {
         for (const id of this.timers)
             this.env.clock.clearTimeout(id);
         this.timers.clear();
-        this.env.speech.cancel();
         this.env.clips.stop();
         this.env.sfx.duck(false);
-        const end = this.endChunk;
-        this.endChunk = null;
+        const end = this.endClip;
+        this.endClip = null;
         end?.('cancelled');
         const settle = this.settle;
         this.settle = null;
         settle?.('cancelled');
     }
-    /** Say a line. Interrupts whatever was being said; speech never overlaps itself. */
+    /** Play a line: its recording if it has one, its caption either way. Interrupts the line before it; the voice never overlaps itself. */
     speak(l, opts = {}) {
         this.cancelAll('new line');
         const my = ++this.token;
@@ -799,17 +752,6 @@ export class AudioDirector {
     voiceWanted() {
         return !this.settings.muted && this.settings.voiceOn;
     }
-    /** True while the device voice is being rested after stalling. The rest ends by itself. */
-    voiceResting() {
-        if (!this.voiceDown)
-            return false;
-        if (this.env.clock.now() - this.downAt < VOICE_RETRY_MS)
-            return true;
-        this.voiceDown = false;
-        this.stalls = 1; // one more stall and it rests again, without holding up two lines first
-        this.announceStatus();
-        return false;
-    }
     picked = new WeakMap();
     bags = new Map();
     async run(l, my) {
@@ -822,13 +764,13 @@ export class AudioDirector {
         };
         if (l.captionOnly)
             return shown();
-        if (this.voiceWanted() && this.settings.voiceSource !== 'DEVICE') {
+        if (this.voiceWanted()) {
             const keys = this.picked.get(l) ?? this.pickClip(l);
             this.picked.delete(l);
             if (keys) {
                 this.env.hooks.onCaption({ text: l.caption, cueId: l.cueId, spoken: true });
-                this.env.hooks.onVoiced?.({ cueId: l.cueId, by: 'clip', clips: keys });
-                const r = await this.voice(my, estimateSpeechMs(l.speech, 1) * 2.5 + 4000, false, (cb) => this.env.clips.play(keys.length === 1 ? keys[0] : keys, cb));
+                this.env.hooks.onVoiced?.({ cueId: l.cueId, clips: keys });
+                const r = await this.playClip(my, estimateSpeechMs(l.speech) * 2.5 + 4000, keys);
                 if (!alive())
                     return 'cancelled';
                 if (r === 'ended')
@@ -837,114 +779,51 @@ export class AudioDirector {
                     await this.wait(readingMs(l.caption) * 0.5, my);
                     return alive() ? 'ended' : 'cancelled';
                 }
-                // The clip would not play. Fall through and let the device voice say it.
+                // The clip would not play. The line carries on below as its caption. Nothing else says it.
             }
         }
-        // The device voice. It is only ever given `speech`, which line() builds without any player's name. A line that
-        // shows a name is not handed to it at all unless the host has chosen a fill-in narrator ('FILL' or 'DEVICE'):
-        // with the recorded narrator alone such a line is its caption and its sound effect.
-        if (!l.speech || (l.nameLine && this.settings.voiceSource === 'AUTO'))
+        // No recording for this line, or the narrator is switched off: the caption alone, in silence. A line that shows
+        // a name, or has no recorded form at all, is one caption. Any other line is shown a sentence-sized piece at a
+        // time, each held long enough to read, so the step takes the time the line needs and the show moves on by itself.
+        if (!l.speech || l.nameLine)
             return shown();
-        const says = chunkText(l.speech);
-        const caps = chunkText(l.caption);
-        const paired = says.length === caps.length;
-        for (let i = 0; i < says.length; i++) {
+        for (const cap of chunkText(l.caption)) {
             if (!alive())
                 return 'cancelled';
-            const say = says[i];
-            const cap = paired ? caps[i] : l.caption;
-            const useVoice = this.voiceWanted() && !this.voiceResting() && this.env.speech.available();
-            this.env.hooks.onCaption({ text: cap, cueId: l.cueId, spoken: useVoice });
-            if (useVoice) {
-                const s = this.settings;
-                this.env.hooks.onVoiced?.({ cueId: l.cueId, by: 'device', text: say });
-                const r = await this.voice(my, estimateSpeechMs(say, s.rate) * 1.8 + 2500, true, (cb) => this.env.speech.speak(say, { voiceURI: s.voiceURI, rate: s.rate, pitch: s.pitch }, cb));
-                if (!alive())
-                    return 'cancelled';
-                if (r === 'ended')
-                    continue;
-                if (r === 'muted') {
-                    await this.wait(readingMs(cap) * 0.5, my);
-                    continue;
-                }
-                // Stalled or errored: captions plus a beep for this piece, and say so on screen.
-                this.stalls++;
-                if (this.stalls >= 2) {
-                    this.voiceDown = true;
-                    this.downAt = this.env.clock.now();
-                }
-                this.announceStatus('The voice stalled. Captions and beeps carry on.');
-                this.playSfx('beep');
-                await this.wait(readingMs(cap), my);
-            }
-            else {
-                if (this.voiceWanted())
-                    this.playSfx('beep');
-                await this.wait(readingMs(cap), my);
-            }
+            this.env.hooks.onCaption({ text: cap, cueId: l.cueId, spoken: false });
+            await this.wait(readingMs(cap), my);
         }
         return alive() ? 'ended' : 'cancelled';
     }
     /**
-     * One voiced piece, from a clip or the device voice.
-     * - no start within STALL_MS: 'stalled' (device voice only)
-     * - started but never reports an end: the watchdog ends it, so the show always moves on
+     * One line from the recorded narrator: a clip, or several back to back.
+     * A clip that starts but never reports an end, or never starts at all, is ended by the watchdog, so the show always moves on.
      */
-    voice(my, watchdogMs, stallGuard, start) {
+    playClip(my, watchdogMs, keys) {
         return new Promise((resolve) => {
             let done = false;
-            let stall = 0;
             let watchdog = 0;
             const finish = (o) => {
                 if (done)
                     return;
                 done = true;
-                if (stall)
-                    this.clear(stall);
                 if (watchdog)
                     this.clear(watchdog);
-                if (this.endChunk === finish)
-                    this.endChunk = null;
+                if (this.endClip === finish)
+                    this.endClip = null;
                 this.env.sfx.duck(false);
                 resolve(o);
             };
             if (my !== this.token)
                 return finish('cancelled');
-            this.endChunk = finish;
-            const arm = () => {
-                if (watchdog || done)
-                    return;
-                watchdog = this.timer(watchdogMs, () => {
-                    this.env.speech.cancel();
-                    this.env.clips.stop();
-                    finish('ended');
-                });
-            };
-            if (stallGuard) {
-                stall = this.timer(STALL_MS, () => {
-                    stall = 0;
-                    this.env.speech.cancel();
-                    finish('stalled');
-                });
-            }
-            else
-                arm();
+            this.endClip = finish;
+            watchdog = this.timer(watchdogMs, () => {
+                this.env.clips.stop();
+                finish('ended');
+            });
             this.env.sfx.duck(true);
-            start({
-                onStart: () => {
-                    if (done)
-                        return;
-                    if (stall) {
-                        this.clear(stall);
-                        stall = 0;
-                    }
-                    if (stallGuard && (this.stalls || this.voiceDown)) {
-                        this.stalls = 0;
-                        this.voiceDown = false;
-                        this.announceStatus('The voice is back.');
-                    }
-                    arm();
-                },
+            this.env.clips.play(keys.length === 1 ? keys[0] : keys, {
+                onStart: () => undefined,
                 onEnd: () => finish('ended'),
                 onError: (code) => finish(code === 'canceled' || code === 'interrupted' ? 'cancelled' : 'error'),
             });
@@ -986,7 +865,7 @@ export class BeatRunner {
         const start = Math.min(Math.max(0, from), Math.max(0, seq.beats.length - 1));
         return new Promise((resolve) => {
             this.resolve = resolve;
-            // Every line of this step is fetched and decoded now, while the first one is being said.
+            // Every recorded line of this step is fetched and decoded now, while the first one is playing.
             this.director.prepare(seq.beats.slice(start).flatMap((b) => (b.line ? [b.line] : [])));
             for (let i = 0; i < start; i++)
                 seq.beats[i].enter?.({ instant: true });
@@ -1028,7 +907,7 @@ export class BeatRunner {
         seq.reset?.();
         void this.loop(this.gen, 0);
     }
-    /** Pause or Freeze: speech stops now, the beat is remembered. */
+    /** Pause or Freeze: the voice stops now, the beat is remembered. */
     pause() {
         if (this.paused)
             return;
@@ -1121,7 +1000,7 @@ export class BeatRunner {
                         return;
                     if (r === 'ended' || !this.paused)
                         break;
-                    // A pause cut the line off. Wait for Resume, then say it again from its start.
+                    // A pause cut the line off. Wait for Resume, then play it again from its start.
                     if (!(await this.gate(gen)))
                         return;
                 }
@@ -1153,159 +1032,21 @@ export const browserClock = {
     setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms),
     clearTimeout: (id) => globalThis.clearTimeout(id),
 };
-/**
- * Web Speech driver with the WebKit workarounds this show needs:
- * - an utterance queued straight after cancel() can lose its events
- *   (WebKit bug 238189), so speak() waits 90 ms after a cancel, and cancel()
- *   is only issued when something is actually speaking;
- * - start and end events are not trusted alone: speechSynthesis.speaking is
- *   polled as a second signal;
- * - the utterance is held in a Set until it ends, so it cannot be collected
- *   mid-sentence and drop its end event.
- */
-export function createWebSpeechDriver() {
-    const synth = globalThis.speechSynthesis;
-    const live = new Set();
-    let lastCancelAt = 0;
-    let pending = 0;
-    let stopCurrent = null;
-    let cached = [];
-    const refresh = () => {
-        try {
-            const v = synth?.getVoices() ?? [];
-            if (v.length)
-                cached = v;
-        }
-        catch {
-            /* some engines throw before the first gesture */
-        }
-    };
-    if (synth) {
-        refresh();
-        try {
-            synth.addEventListener('voiceschanged', refresh);
-        }
-        catch {
-            /* older Safari has no voiceschanged; voices() refreshes on demand */
-        }
-    }
-    return {
-        available: () => !!synth && typeof SpeechSynthesisUtterance === 'function',
-        voices() {
-            if (!cached.length)
-                refresh();
-            return cached.map((v) => ({ uri: v.voiceURI, name: v.name, lang: v.lang, local: v.localService, isDefault: v.default }));
-        },
-        speak(text, opts, cb) {
-            if (!synth)
-                return cb.onError('unavailable');
-            const begin = () => {
-                pending = 0;
-                const u = new SpeechSynthesisUtterance(text);
-                if (!cached.length)
-                    refresh();
-                const chosen = pickVoice(cached.map((v) => ({ uri: v.voiceURI, name: v.name, lang: v.lang, local: v.localService, isDefault: v.default })), opts.voiceURI);
-                const voice = chosen ? cached.find((v) => v.voiceURI === chosen.uri) : undefined;
-                if (voice) {
-                    u.voice = voice;
-                    u.lang = voice.lang;
-                }
-                else
-                    u.lang = 'en-US';
-                u.rate = opts.rate;
-                u.pitch = opts.pitch;
-                u.volume = 1;
-                let started = false;
-                let over = false;
-                let poll = 0;
-                const stop = () => {
-                    over = true;
-                    if (poll)
-                        globalThis.clearInterval(poll);
-                    live.delete(u);
-                    if (stopCurrent === stop)
-                        stopCurrent = null;
-                };
-                const start = () => {
-                    if (started || over)
-                        return;
-                    started = true;
-                    cb.onStart();
-                };
-                const end = () => {
-                    if (over)
-                        return;
-                    start();
-                    stop();
-                    cb.onEnd();
-                };
-                u.onstart = start;
-                u.onend = end;
-                u.onerror = (e) => {
-                    if (over)
-                        return;
-                    stop();
-                    cb.onError(e.error || 'error');
-                };
-                live.add(u);
-                stopCurrent = stop;
-                try {
-                    synth.resume();
-                    synth.speak(u);
-                }
-                catch {
-                    stop();
-                    cb.onError('throw');
-                    return;
-                }
-                let seen = false;
-                let quiet = 0;
-                poll = globalThis.setInterval(() => {
-                    if (over)
-                        return;
-                    if (synth.speaking) {
-                        seen = true;
-                        quiet = 0;
-                        start();
-                    }
-                    else if (seen && ++quiet >= 2)
-                        end();
-                }, 120);
-            };
-            const since = Date.now() - lastCancelAt;
-            if (since < 90)
-                pending = globalThis.setTimeout(begin, 90 - since);
-            else
-                begin();
-        },
-        cancel() {
-            if (pending) {
-                globalThis.clearTimeout(pending);
-                pending = 0;
-            }
-            stopCurrent?.();
-            if (synth && (synth.speaking || synth.pending)) {
-                synth.cancel();
-                lastCancelAt = Date.now();
-            }
-        },
-    };
-}
 /** Where recorded announcer clips live. */
 export const VOICE_CLIP_BASE = 'assets/audio/';
 /** The wording version of the script. A manifest that carries "words": "v19" has clips for these words. */
 export const CLIP_WORDS = 'v19';
 /**
  * Lines whose words have changed since the clips on main were recorded. Every clip of such a line (the line itself,
- * its value variants, its takes, its pieces) is left alone until the manifest is marked "words": "v19"; the
- * device voice says those lines with the right words meanwhile.
+ * its value variants, its takes, its pieces) is left alone until the manifest is marked "words": "v19"; those
+ * lines are captions alone meanwhile, with the right words.
  */
 export const REWORDED_CUES = new Set(["app-hub-plan-01", "finale-01", "game2-title-01", "game3-title-01", "game4-title-01", "game5-title-01", "game6-title-01", "game7-title-01", "game8-title-01", "intro-05"]);
 /** The cue a clip key belongs to: "game3-live-01__santa" belongs to "game3-live-01". */
 export const cueOfClip = (key) => /^[a-z0-9-]*/.exec(key.toLowerCase())[0];
 /** How much decoded voice the phone keeps at once, in seconds of audio (about 0.2 MB a second). */
 export const CLIP_CACHE_SECONDS = 200;
-/** How long a line waits for a clip that is not decoded yet before the device voice takes it. */
+/** How long a line waits for a clip that is not decoded yet before it goes on as a caption alone. */
 export const CLIP_START_WAIT_MS = 650;
 const tone = (g, out, o) => {
     const osc = g.ctx.createOscillator();
@@ -1402,7 +1143,6 @@ const RECIPES = {
         tone(g, out, { f: 98, f2: 62, t: t + 0.06, dur: 0.22, gain: 0.45, attack: 0.003 });
         noise(g, out, { t: t + 0.06, dur: 0.06, gain: 0.22, type: 'lowpass', f: 1400 });
     },
-    beep: (g, out, t) => tone(g, out, { f: 660, t, dur: 0.09, gain: 0.16 }),
 };
 /** The music: assets/music/backdrop-01.mp3 to backdrop-09.mp3 and intermission-5-seconds.mp3. */
 export const MUSIC_BASE = 'assets/music/';
@@ -1428,6 +1168,8 @@ export function createBrowserAudio(settings, hooks) {
     const clipKeys = new Set();
     /** key -> the file name exactly as the manifest spells it. GitHub Pages is case-sensitive, so "OPEN-01.mp3" stays "OPEN-01.mp3". */
     const clipFiles = new Map();
+    /** Told when the sound engine starts or stops, so the sound chip always says what can be heard. Set once the director exists. */
+    let onEngine = null;
     const ensure = () => {
         if (graph)
             return graph;
@@ -1453,6 +1195,7 @@ export function createBrowserAudio(settings, hooks) {
                 return n;
             };
             graph = { ctx, fx: bus(1), key: bus(1), vo: bus(1), music: bus(MUSIC_LEVEL) };
+            ctx.addEventListener('statechange', () => onEngine?.());
         }
         catch {
             graph = null;
@@ -1495,7 +1238,8 @@ export function createBrowserAudio(settings, hooks) {
             startMusic();
             return true;
         },
-        ready: () => graph !== null && graph.ctx.state === 'running',
+        // Held by Freeze is not a fault: the engine is there and comes back with Resume.
+        ready: () => graph !== null && (frozen || graph.ctx.state === 'running'),
         play(name, essential) {
             const g = graph;
             if (!g || frozen || g.ctx.state !== 'running')
@@ -1631,7 +1375,7 @@ export function createBrowserAudio(settings, hooks) {
                 entry.buffer = buffer;
                 return buffer;
             });
-            // A clip that cannot be fetched or decoded is forgotten, and the device voice says that line from now on.
+            // A clip that cannot be fetched or decoded is forgotten, and that line is a caption alone from now on.
             entry.ready.catch(() => {
                 if (held.get(key) === entry)
                     held.delete(key);
@@ -1683,7 +1427,7 @@ export function createBrowserAudio(settings, hooks) {
                 },
             };
             live = me;
-            // The voice joins when it is ready. A clip that is still loading after this long hands the line to the device voice.
+            // The voice joins when it is ready. A clip that is still loading after this long leaves the line as its caption.
             const late = window.setTimeout(() => {
                 if (over)
                     return;
@@ -1696,7 +1440,7 @@ export function createBrowserAudio(settings, hooks) {
                 window.clearTimeout(late);
                 if (over)
                     return;
-                // The sound engine can be taken away between the tap and now (a route change on iOS). Then the device voice says it.
+                // The sound engine can be taken away between the tap and now (a route change on iOS). Then the line is its caption.
                 if (g.ctx.state !== 'running') {
                     over = true;
                     if (live === me)
@@ -1747,11 +1491,10 @@ export function createBrowserAudio(settings, hooks) {
             was?.stop();
         },
     };
-    const speech = createWebSpeechDriver();
-    const director = new AudioDirector({ clock: browserClock, speech, clips, sfx, hooks }, settings);
+    const director = new AudioDirector({ clock: browserClock, clips, sfx, hooks }, settings);
+    onEngine = () => director.refreshStatus();
     return {
         director,
-        speech,
         music,
         graph: () => graph,
         clipStats() {
